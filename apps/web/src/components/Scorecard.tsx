@@ -33,6 +33,11 @@ export function Scorecard({ data, lang = "en", compact = false }: { data: Scorec
               {comparisonLabel(m.comparison, lang)}
               {m.state_average !== null ? ` (${formatMetric(m.state_average, m.metric.unit)})` : ""}
             </p>
+            {m.national_average !== null ? (
+              <p className="text-xs text-[var(--color-ink-muted)]">
+                {lang === "hi" ? "भारत" : "India"}: {formatMetric(m.national_average, m.metric.unit)}
+              </p>
+            ) : null}
             <SourceChip
               source={m.metric.source}
               url={m.metric.source_url}

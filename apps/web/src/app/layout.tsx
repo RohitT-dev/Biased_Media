@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 
 import { BottomNav } from "@/components/BottomNav";
 import { Header } from "@/components/Header";
+import { ServiceWorkerRegister } from "@/components/ServiceWorkerRegister";
 import { getT } from "@/lib/lang";
 
 import "./globals.css";
@@ -34,6 +35,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
           <Header lang={lang} tagline={t("app.tagline")} name={t("app.name")} />
           <main className="mx-auto max-w-6xl px-4 py-4">{children}</main>
           <BottomNav lang={lang} />
+          <ServiceWorkerRegister />
         </Providers>
       </body>
     </html>

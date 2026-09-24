@@ -67,6 +67,10 @@ export function createApiClient(opts: ClientOptions) {
       stories: (state = "UP", cursor?: string, limit = 20) => get<T.StoryList>("/v1/public/stories", { state, cursor, limit }),
       story: (id: string) => get<T.StoryDetail>(`/v1/public/stories/${id}`),
       outlets: () => get<T.Outlet[]>("/v1/public/outlets"),
+      vapidPublicKey: () => get<{ key: string }>("/v1/public/push/vapid-public-key", undefined, { cache: "no-store" }),
+      pushSubscribe: (body: T.PushSubscribe) => request<{ topics: string[] }>("POST", "/v1/public/push/subscribe", undefined, body),
+      pushUnsubscribe: (body: { endpoint: string; topics?: string[] }) =>
+        request<{ status: string }>("POST", "/v1/public/push/unsubscribe", undefined, body),
     },
     admin: {
       me: () => get<T.Me>("/v1/admin/me"),
@@ -77,6 +81,10 @@ export function createApiClient(opts: ClientOptions) {
         request<{ status: string; corrections: number }>("POST", `/v1/admin/analyses/${id}/review`, undefined, action),
       updateClaim: (id: string, body: { verdict?: T.Verdict | null; verdict_explanation?: string | null; status?: string }) =>
         request<{ status: string }>("PATCH", `/v1/admin/claims/${id}`, undefined, body),
+      runFactcheck: (claimId: string) =>
+        request<{ queued: boolean; job_id: number }>("POST", `/v1/admin/claims/${claimId}/factcheck`),
+      decideClaim: (claimId: string, decision: T.ClaimDecision) =>
+        request<{ status: string }>("POST", `/v1/admin/claims/${claimId}/decision`, undefined, decision),
       stories: (status: "open" | "published" | "hidden" = "open") => get<T.AdminStory[]>("/v1/admin/stories", { status }),
       publishStory: (id: string, neutralTitle?: string) =>
         request<{ status: string }>("POST", `/v1/admin/stories/${id}/publish`, undefined, { neutral_title: neutralTitle ?? null }),

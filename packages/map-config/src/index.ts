@@ -25,6 +25,7 @@ export interface LayerSpec {
 
 export const SOURCE_ID = "nazariya";
 export const SOURCE_LAYER: Record<GeoLevel, string> = { district: "districts", ac: "acs" };
+export const ROADS_SOURCE_LAYER = "roads";
 export const PROMOTE_ID = { districts: "code", acs: "code" } as const;
 
 /** Zoom bands: districts at state view, ACs once zoomed in, point layers when close. */
@@ -47,8 +48,11 @@ export function tileUrl(base: string, state: string): string {
 /** Map layer menu. Keys match `metrics.key` in the database. */
 export const METRIC_LAYERS = [
   { key: "crime_rate_ipc", group: "Safety", levels: ["district"] as GeoLevel[] },
-  { key: "jjm_tap_coverage_pct", group: "Services", levels: ["district"] as GeoLevel[] },
+  { key: "crime_cases_ipc", group: "Safety", levels: ["district"] as GeoLevel[] },
+  { key: "crimes_against_women", group: "Safety", levels: ["district"] as GeoLevel[] },
+  { key: "jjm_tap_coverage_pct", group: "Water", levels: ["district"] as GeoLevel[] },
   { key: "pmgsy_km_completed", group: "Roads", levels: ["district"] as GeoLevel[] },
+  { key: "pmgsy_roads_completed", group: "Roads", levels: ["district"] as GeoLevel[] },
 ] as const;
 
 export function quantileBreaks(values: number[], classes = 5): number[] {
@@ -121,6 +125,22 @@ export function buildLegend(breaks: number[], ramp: string[], fmt: (n: number) =
   }
   items.push({ color: ramp[breaks.length] ?? ramp[ramp.length - 1]!, label: `≥ ${fmt(breaks[breaks.length - 1]!)}` });
   return items;
+}
+
+/** PMGSY rural roads from the tiles (completed roads only), visible from district zoom. */
+export function roadsLayer(): LayerSpec {
+  return {
+    id: "roads-line",
+    type: "line",
+    source: SOURCE_ID,
+    "source-layer": ROADS_SOURCE_LAYER,
+    minzoom: 7,
+    paint: {
+      "line-color": "#2f5d8a",
+      "line-opacity": 0.7,
+      "line-width": ["interpolate", ["linear"], ["zoom"], 7, 0.4, 12, 1.8],
+    },
+  };
 }
 
 /** Projects: solid = completed, dashed = under construction, red outline = stalled. */

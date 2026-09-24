@@ -51,6 +51,7 @@ export interface ScorecardMetric {
   period: string;
   value: number;
   state_average: number | null;
+  national_average: number | null;
   comparison: "better" | "worse" | "similar" | "n/a";
 }
 
@@ -129,6 +130,12 @@ export interface Outlet {
   languages: string[];
 }
 
+export interface PushSubscribe {
+  subscription: { endpoint: string; keys: { p256dh: string; auth: string } };
+  topics: string[];
+  lang: "en" | "hi";
+}
+
 // ------------------------------------------------------------------ admin
 
 export interface Me {
@@ -168,13 +175,38 @@ export interface AdminSpan {
   accepted: boolean | null;
 }
 
+export type FactcheckStatus = "none" | "queued" | "running" | "awaiting_review" | "done" | "failed";
+
+export interface ClaimEvidence {
+  position: number | null;
+  kind: "factcheck" | "stat" | "legal" | "web";
+  title: string | null;
+  snippet: string | null;
+  source_url: string | null;
+  rating: string | null;
+  relevance: number | null;
+}
+
 export interface AdminClaim {
   id: string;
   text: string;
   type: string;
   checkworthiness: number | null;
   verdict: Verdict | null;
+  verdict_explanation: string | null;
   status: "draft" | "approved" | "rejected" | "superseded";
+  suggested_verdict: Verdict | null;
+  suggested_explanation: string | null;
+  suggested_confidence: number | null;
+  factcheck_status: FactcheckStatus;
+  factcheck_error: string | null;
+  evidence: ClaimEvidence[];
+}
+
+export interface ClaimDecision {
+  approve: boolean;
+  verdict?: Verdict | null;
+  explanation?: string | null;
 }
 
 export interface AnalysisDetail {
@@ -274,7 +306,19 @@ export interface OpenRouterModel {
   is_free: boolean;
 }
 
+export interface LoaderRun {
+  loader: string;
+  started_at: string;
+  finished_at: string | null;
+  ok: boolean | null;
+  rows_written: number | null;
+  unmatched: string[];
+  message: string | null;
+  source: string | null;
+}
+
 export interface PipelineHealth {
+  loader_runs: LoaderRun[];
   articles_by_status: Record<string, number>;
   failing_feeds: { url: string; consecutive_failures: number; last_error: string | null; last_ok_at: string | null }[];
   jobs_by_queue_status: Record<string, number>;

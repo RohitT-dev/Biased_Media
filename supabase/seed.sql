@@ -124,7 +124,9 @@ insert into model_routes (stage, node_id, model, priority, params, is_paid, cont
   ('analyse',         'ollama-cloud', 'gpt-oss:120b',               30, '{"temperature": 0}', false, 131072),
   ('analyse',         'openrouter',   'openrouter/auto',            90,
      '{"plugins": [{"id": "auto-router", "allowed_models": ["google/*", "meta-llama/*", "qwen/*"]}], "provider": {"require_parameters": true}}', true, 128000),
-  -- fact-check judge
+  -- fact-check planner (extracts what to look up) + judge
+  ('factcheck_plan',  'ollama-cloud', 'gpt-oss:120b',               10, '{"temperature": 0}', false, 131072),
+  ('factcheck_plan',  'gtx',          'qwen3:4b',                   20, '{"temperature": 0}', false, 32768),
   ('factcheck_judge', 'gemini',       'gemini-2.5-flash',           10, '{"temperature": 0}', false, 1000000),
   ('factcheck_judge', 'ollama-cloud', 'gpt-oss:120b',               20, '{"temperature": 0}', false, 131072)
 on conflict (stage, node_id, model) do nothing;

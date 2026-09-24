@@ -5,6 +5,13 @@
   nazariya llm-ping               heartbeat all LLM nodes and print status
   nazariya geo-load FILE ...      load district / AC / PC boundaries from GeoJSON (DataMeet, LGD)
   nazariya geo-export ...         export simplified boundaries for tippecanoe (tiles)
+  nazariya geo-alias NAME --district D   teach the matcher another spelling of a district
+  nazariya load ncrb|jjm|pmgsy|mospi|all  load statistics (see README → Stats loaders)
+  nazariya legal-load FILE ...    add the Constitution / an Act to the fact-check corpus
+  nazariya setup-agents           create LangGraph checkpoint tables (once)
+  nazariya factcheck CLAIM_ID     run the fact-check agent on one claim now
+  nazariya vapid-keys             generate Web Push keys
+  nazariya gnews-decode URL       resolve a Google News link (debugging)
 """
 
 from __future__ import annotations
@@ -16,7 +23,7 @@ from pathlib import Path
 
 import typer
 
-from nazariya_core.db import execute, fetch_all, transaction
+from nazariya_core.db import execute, fetch_all, transaction, vector_literal
 from nazariya_core.net import BlockedURLError, FetchError, SafeFetcher
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
@@ -171,6 +178,215 @@ def geo_export(
     fc = asyncio.run(run())
     out.write_text(json.dumps(fc, ensure_ascii=False))
     typer.echo(f"wrote {len(fc['features'])} {level} features to {out}")  # type: ignore[arg-type]
+
+
+# ------------------------------------------------------------------ geo aliases
+
+
+@app.command("geo-alias")
+def geo_alias(name: str, district: str = typer.Option(..., help="District name as stored in geo_units"),
+              state_code: str = typer.Option("UP")) -> None:
+    """Add an alternate spelling so loaders match it (fixes 'Unmatched names' on the pipeline page)."""
+
+    async def run() -> None:
+        async with transaction() as conn:
+            n = await execute(
+                conn,
+                """insert into geo_aliases (geo_unit_id, alias)
+                   select id, :a from geo_units where level = 'district' and state_code = :s and lower(name_en) = lower(:d)
+                   on conflict do nothing""",
+                {"a": name, "s": state_code, "d": district},
+            )
+        typer.echo("added" if n else f"no district named {district!r} in {state_code}")
+
+    asyncio.run(run())
+
+
+# ------------------------------------------------------------------ stats loaders
+
+load_app = typer.Typer(no_args_is_help=True, help="Load statistics into metric_values / crime_stats.")
+app.add_typer(load_app, name="load")
+
+
+@load_app.command("ncrb")
+def load_ncrb_cmd(
+    kind: str = typer.Option("ipc", help="ipc | women"),
+    resource_id: str | None = typer.Option(None, help="data.gov.in resource id (default from settings)"),
+    file: str | None = typer.Option(None, help="Local CSV/JSON instead of the API"),
+    year: str | None = typer.Option(None, help="Year to load (default: latest in the data)"),
+) -> None:
+    """NCRB district-wise crime (Crime in India)."""
+    from nazariya_core.settings import get_settings
+
+    from .loaders.common import datagov_records, read_source
+    from .loaders.ncrb import load_ncrb
+
+    async def run() -> None:
+        s = get_settings()
+        rid = resource_id or (s.ncrb_women_resource_id if kind == "women" else s.ncrb_ipc_resource_id)
+        if file:
+            rows, _ = await read_source(file)
+            source = file
+        elif rid:
+            rows = await datagov_records(rid, s.data_gov_in_api_key)
+            source = f"data.gov.in:{rid}"
+        else:
+            raise typer.BadParameter("pass --file or --resource-id (or set NCRB_*_RESOURCE_ID)")
+        parsed = await load_ncrb(rows, kind=kind, source=source, year=year)
+        typer.echo(f"NCRB {kind} {parsed.year}: {len(parsed.totals)} districts loaded")
+
+    asyncio.run(run())
+
+
+@load_app.command("jjm")
+def load_jjm_cmd(src: str | None = typer.Argument(None, help="CSV/JSON path or URL (default JJM_SOURCE_URL)"),
+                 period: str | None = typer.Option(None)) -> None:
+    """Jal Jeevan Mission tap-water coverage."""
+    from nazariya_core.settings import get_settings
+
+    from .loaders.common import read_source
+    from .loaders.jjm import load_jjm
+
+    async def run() -> None:
+        source = src or get_settings().jjm_source_url
+        if not source:
+            raise typer.BadParameter("pass a file/URL or set JJM_SOURCE_URL")
+        rows, _ = await read_source(source)
+        parsed = await load_jjm(rows, source=source, period=period)
+        typer.echo(f"JJM {parsed.period}: {len(parsed.coverage_pct)} districts, state {parsed.state_coverage()}%")
+
+    asyncio.run(run())
+
+
+@load_app.command("pmgsy")
+def load_pmgsy_cmd(src: str | None = typer.Argument(None, help="CSV/GeoJSON path or URL (default PMGSY_SOURCE_URL)"),
+                   export_roads: Path | None = typer.Option(None, help="Write completed roads GeoJSON for the tile build"),
+                   period: str | None = typer.Option(None)) -> None:
+    """PMGSY rural roads (completed km + count per district)."""
+    from nazariya_core.settings import get_settings
+
+    from .loaders.common import read_source
+    from .loaders.pmgsy import load_pmgsy
+
+    async def run() -> None:
+        source = src or get_settings().pmgsy_source_url
+        if not source:
+            raise typer.BadParameter("pass a file/URL or set PMGSY_SOURCE_URL")
+        rows, feats = await read_source(source)
+        parsed = await load_pmgsy(rows, feats, source=source, period=period, export_geojson=export_roads)
+        typer.echo(f"PMGSY: {len(parsed.km_completed)} districts, {sum(parsed.km_completed.values()):.0f} km completed")
+
+    asyncio.run(run())
+
+
+@load_app.command("mospi")
+def load_mospi_cmd(dump: bool = typer.Option(False, help="Print PLFS metadata (to debug filter codes)")) -> None:
+    """MoSPI PLFS unemployment rate + labour-force participation (UP and national)."""
+    from .loaders.mospi import load_mospi
+
+    for key, r in asyncio.run(load_mospi(dump=dump)).items():
+        typer.echo(f"{key} {r['year']}: UP {r['up']}  India {r['india']}")
+
+
+@load_app.command("all")
+def load_all_cmd() -> None:
+    """Run every loader that has a configured source (same as the monthly job)."""
+    from .tasks import refresh_stats
+
+    for name, status in asyncio.run(refresh_stats(timestamp=0)).items():
+        typer.echo(f"{name:12} {status}")
+
+
+# ------------------------------------------------------------------ fact-check agent
+
+
+@app.command("legal-load")
+def legal_load(
+    file: Path,
+    title: str = typer.Option(..., help='e.g. "Constitution of India" or "Bharatiya Nyaya Sanhita, 2023"'),
+    kind: str = typer.Option("act", help="constitution | act | rules"),
+    year: int | None = typer.Option(None),
+    source_url: str | None = typer.Option(None, help="Official source (India Code / Legislative Department)"),
+) -> None:
+    """Chunk a plain-text law by Article/Section, embed it and store it for the fact-check agent."""
+    from nazariya_core.legal import chunk_legal_text
+    from nazariya_core.llm.router import LLMRouter
+
+    chunks = chunk_legal_text(file.read_text(encoding="utf-8"), kind)
+    if not chunks:
+        raise typer.BadParameter("no numbered provisions found — is this plain text (pdftotext -layout)?")
+
+    async def run() -> int:
+        router = LLMRouter()
+        async with transaction() as conn:
+            doc = await fetch_all(
+                conn,
+                """insert into legal_docs (title, kind, year, source_url) values (:t, :k, :y, :u) returning id::text as id""",
+                {"t": title, "k": kind, "y": year, "u": source_url},
+            )
+        doc_id = doc[0]["id"]
+        n = 0
+        for i in range(0, len(chunks), 16):
+            batch = chunks[i : i + 16]
+            vecs, _ = await router.embed([f"{title}, {c.ref}\n{c.text}" for c in batch])
+            async with transaction() as conn:
+                for c, v in zip(batch, vecs, strict=True):
+                    await execute(
+                        conn,
+                        """insert into legal_chunks (doc_id, ref, text, embedding)
+                           values (cast(:d as uuid), :r, :t, cast(:v as halfvec))""",
+                        {"d": doc_id, "r": c.ref, "t": c.text, "v": vector_literal(v)},
+                    )
+                    n += 1
+            typer.echo(f"  {n}/{len(chunks)}")
+        await router.aclose()
+        return n
+
+    typer.echo(f"loaded {asyncio.run(run())} provisions from {title}")
+
+
+@app.command("setup-agents")
+def setup_agents() -> None:
+    """Create LangGraph's Postgres checkpoint tables (run once per database)."""
+    from nazariya_core.factcheck.graph import setup_checkpointer
+
+    asyncio.run(setup_checkpointer())
+    typer.echo("checkpoint tables ready")
+
+
+@app.command("factcheck")
+def factcheck(claim_id: str) -> None:
+    """Run the fact-check agent on one claim now (stops at editor review)."""
+    import httpx
+
+    from nazariya_core.factcheck.graph import start_factcheck
+    from nazariya_core.llm.router import LLMRouter
+
+    async def run() -> str:
+        async with httpx.AsyncClient(timeout=30) as http:
+            return await start_factcheck(claim_id, LLMRouter(), http)
+
+    typer.echo(f"paused for review: thread {asyncio.run(run())}")
+
+
+# ------------------------------------------------------------------ push + misc
+
+
+@app.command("vapid-keys")
+def vapid_keys() -> None:
+    """Generate Web Push (VAPID) keys. Put them in .env; the public key is also served to browsers."""
+    from nazariya_core.push import generate_vapid_keys
+
+    pub, priv = generate_vapid_keys()
+    typer.echo(f"VAPID_PUBLIC_KEY={pub}\nVAPID_PRIVATE_KEY={priv}")
+
+
+@app.command("gnews-decode")
+def gnews_decode(url: str) -> None:
+    """Resolve a news.google.com/rss/articles/… link to the publisher URL."""
+    from .stages.gnews import GNewsDecoder
+
+    typer.echo(asyncio.run(GNewsDecoder().decode(url)))
 
 
 if __name__ == "__main__":

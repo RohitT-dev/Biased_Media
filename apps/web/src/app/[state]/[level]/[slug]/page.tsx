@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
+import { AlertButton } from "@/components/AlertButton";
 import { Scorecard } from "@/components/Scorecard";
 import { safe, serverApi } from "@/lib/api";
 import { getLang } from "@/lib/lang";
@@ -56,6 +57,13 @@ export default async function UnitPage({ params }: { params: Promise<Params> }) 
   return (
     <>
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
+      <div className="mb-4 flex justify-end">
+        <AlertButton
+          topic={`${unit.level}:${unit.code}`}
+          areaName={lang === "hi" && unit.name_hi ? unit.name_hi : unit.name_en}
+          lang={lang}
+        />
+      </div>
       <Scorecard data={data} lang={lang} />
     </>
   );

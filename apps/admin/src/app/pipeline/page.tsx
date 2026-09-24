@@ -20,6 +20,35 @@ export default function Pipeline() {
         <Counts title="LLM calls today" data={h.llm_calls_today} />
       </div>
       <section className="card p-4">
+        <h2 className="mb-2 font-medium">Stats loaders</h2>
+        {h.loader_runs.length === 0 ? (
+          <p className="text-sm text-[var(--color-ink-muted)]">No loader has run yet. Try `nazariya load all`.</p>
+        ) : null}
+        <table className="w-full text-sm">
+          <tbody>
+            {h.loader_runs.map((r) => (
+              <tr key={r.loader} className="border-t border-[var(--color-line)] align-top">
+                <td className="p-1 font-mono text-xs">{r.loader}</td>
+                <td className={`p-1 ${r.ok ? "text-[var(--color-pos)]" : r.ok === false ? "text-[var(--color-neg)]" : ""}`}>
+                  {r.ok === null ? "running" : r.ok ? "ok" : "failed"}
+                </td>
+                <td className="p-1">{r.rows_written ?? 0} rows</td>
+                <td className="p-1 text-xs text-[var(--color-ink-muted)]">
+                  {r.message}
+                  {r.unmatched.length > 0 ? (
+                    <span className="block text-[var(--color-warn)]">
+                      Unmatched names ({r.unmatched.length}): {r.unmatched.slice(0, 8).join(", ")}
+                      {r.unmatched.length > 8 ? "…" : ""} — add them as geo aliases.
+                    </span>
+                  ) : null}
+                </td>
+                <td className="p-1 text-xs">{formatRelative(r.started_at)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+      <section className="card p-4">
         <h2 className="mb-2 font-medium">Feeds needing attention</h2>
         {h.failing_feeds.length === 0 ? <p className="text-sm text-[var(--color-ink-muted)]">All feeds healthy.</p> : null}
         <table className="w-full text-sm">

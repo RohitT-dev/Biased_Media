@@ -83,6 +83,23 @@ class CleanupOut(BaseModel):
     removed_boilerplate: bool
 
 
+class StatPlan(BaseModel):
+    """What to look up for a statistical claim."""
+
+    metric_terms: list[str] = Field(description="Words describing the statistic, e.g. ['unemployment', 'rate']")
+    places: list[str] = Field(default_factory=list, description="States/districts/cities named, as written")
+    period: str | None = Field(default=None, description="Year or period claimed, e.g. '2023' or '2023-24'")
+    claimed_value: float | None = None
+    unit: str | None = None
+
+
+class JudgeOut(BaseModel):
+    verdict: Literal["true", "mostly_true", "misleading", "false", "unverifiable"]
+    explanation: str = Field(max_length=900, description="2-4 neutral sentences citing evidence as [n]")
+    evidence_ids: list[int] = Field(default_factory=list, description="Numbers of the evidence items relied on")
+    confidence: float = Field(ge=0, le=1)
+
+
 def locate_quote(text: str, quote: str) -> tuple[int, int] | None:
     """Find a model-provided quote in the source. Quotes we can't find are dropped (anti-hallucination)."""
     q = quote.strip().strip('"“”')

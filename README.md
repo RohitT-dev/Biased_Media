@@ -24,7 +24,7 @@ services/         Python backend (one package, three modules)
   nazariya_api/     FastAPI: /v1/public (cached, reviewed content only) + /v1/admin (JWT + roles)
   nazariya_worker/  Procrastinate tasks: discover → fetch → dedupe → triage → embed/cluster → analyse + summarise
 supabase/         SQL migrations (source of truth) + seed data
-infra/            docker-compose for the LAN box (API, workers, Ollama, cloudflared), tile build script,
+infra/            docker-compose for the LAN box, tile build script, tiles-worker/ (Cloudflare Worker serving PMTiles from R2),
                   ci/github-ci.yml (move to .github/workflows/ci.yml)
 ```
 
@@ -78,10 +78,71 @@ uv run nazariya geo-load acs.geojson --level ac --code-prop AC_NO --name-prop AC
 infra/tiles/build.sh UP     # tippecanoe → PMTiles → Cloudflare R2
 ```
 
-Serve the PMTiles from R2 with the [Protomaps Cloudflare Worker](https://docs.protomaps.com/deploy/cloudflare) and set
-`NEXT_PUBLIC_TILES_BASE_URL` to the Worker URL.
+**Tile server (one-time):**
 
-### 4. Frontend
+```bash
+cd infra/tiles-worker
+npx wrangler login
+npx wrangler r2 bucket create nazariya-tiles
+# edit wrangler.toml → ALLOWED_ORIGINS (your site + admin domains)
+pnpm deploy                      # prints the Worker URL → set NEXT_PUBLIC_TILES_BASE_URL
+```
+
+`build.sh` uploads a versioned archive and updates `aliases.json` in the bucket, so new tiles go live within about
+a minute with no redeploy. To include rural roads, first run
+`uv run nazariya load pmgsy <file> --export-roads infra/tiles/out/roads.geojson`.
+
+### 4. Stats loaders (crime, water, roads, jobs)
+
+Sources change URLs and column names between releases. The loaders detect columns and match district names,
+including renames, NCRB police commissionerates and spelling variants. They list anything they couldn't match on
+the admin **Pipeline health** page. Fix those with `nazariya geo-alias "<name in file>" --district "<our name>"`.
+
+| Loader | Command | Source |
+| --- | --- | --- |
+| NCRB crime | `uv run nazariya load ncrb --resource-id <id>` or `--file crime.csv` (`--kind women` for crimes against women) | District-wise tables on data.gov.in (needs `DATA_GOV_IN_API_KEY`) or NCRB downloads |
+| Jal Jeevan Mission | `uv run nazariya load jjm <csv/json path or URL>` | Export of the JJM district dashboard |
+| PMGSY roads | `uv run nazariya load pmgsy <csv/geojson> [--export-roads infra/tiles/out/roads.geojson]` | PMGSY GeoSadak open data |
+| MoSPI PLFS | `uv run nazariya load mospi` (`--dump` shows filter metadata) | `esankhyiki` client, no key |
+| All configured | `uv run nazariya load all` | Runs monthly on the worker too |
+
+Set `NCRB_IPC_RESOURCE_ID`, `NCRB_WOMEN_RESOURCE_ID`, `JJM_SOURCE_URL` and `PMGSY_SOURCE_URL` in `.env` to enable the
+monthly refresh. Crime *rates* need district populations in `geo_units.population`; counts load either way.
+
+### 5. Fact-check agent
+
+```bash
+uv run nazariya setup-agents                      # once: LangGraph checkpoint tables
+pdftotext -layout constitution.pdf constitution.txt
+uv run nazariya legal-load constitution.txt --title "Constitution of India" --kind constitution \
+    --source-url https://legislative.gov.in/constitution-of-india/
+uv run nazariya legal-load bns.txt --title "Bharatiya Nyaya Sanhita, 2023" --kind act --year 2023
+```
+
+The agent runs automatically on the most check-worthy claims (daily cap `FACTCHECK_DAILY_CAP`), or from the review
+screen with **Run fact-check**. It checks, in order:
+
+1. Existing fact-checks (Google Fact Check Tools API + a local cache).
+2. Depending on the claim type, one of: our statistics tables, the Constitution and Acts, or how other outlets and PIB
+   reported it.
+3. A judge model. It must cite the numbered evidence; with no valid citations the verdict is forced to *Unverifiable*.
+
+The run then **pauses for an editor**. Accept, override or reject it in the admin, and the run resumes and publishes.
+Editor overrides feed the judge model's quality score used by the smart router.
+
+### 6. Offline + push alerts
+
+```bash
+uv run nazariya vapid-keys        # add VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY to .env
+```
+
+Production builds register `/sw.js`. It keeps recently opened pages, API responses and map tiles available offline,
+and falls back to `/offline`. Constituency and district pages have a **Get alerts** button. When an editor publishes
+a story tagged to that area, subscribers get at most one notification a day. On iPhone, the site must first be added
+to the Home Screen. Subscriptions are anonymous (no account), and the server only sends to known browser push
+services.
+
+### 7. Frontend
 
 ```bash
 pnpm install
@@ -90,7 +151,7 @@ pnpm test && pnpm typecheck
 pnpm gen:api             # with the API running: regenerate TS types from OpenAPI
 ```
 
-### 5. First editor account
+### 8. First editor account
 
 Invite yourself in Supabase → Authentication, then:
 
@@ -100,7 +161,7 @@ insert into user_roles (user_id, role) values ('<auth user id>', 'owner');
 
 Turn on MFA for staff accounts.
 
-### 6. LAN box (GTX 1050, runs 24×7)
+### 9. LAN box (GTX 1050, runs 24×7)
 
 ```bash
 cd infra && docker compose --env-file ../.env up -d
@@ -135,11 +196,13 @@ routes, and add any OpenRouter model with provider options. From the review scre
 | Public + admin API | Done |
 | Web: home, UP map, district/AC pages, story coverage, methodology | Done |
 | Admin: review queue, review screen, stories, models & routing, pipeline health | Done |
-| Fact-check agent (LangGraph: fact-check API → stats → legal RAG → judge) | Next |
-| Metric loaders (NCRB, JJM, PMGSY, MoSPI), ECI results + affidavits | Next |
-| Google News link decoding (links are redirect wrappers) | Next |
-| Service worker (Serwist) + Web Push alerts | Next |
-| Tile Worker deploy, CI deploy jobs | Next |
+| Fact-check agent (LangGraph: fact-checks → stats / legal / coverage → judge → editor review) | Done |
+| Stats loaders: NCRB crime, JJM water, PMGSY roads, MoSPI PLFS jobs + national benchmarks | Done |
+| Google News link decoding (legacy + current format) | Done |
+| Offline service worker + Web Push alerts | Done |
+| Tile server (Cloudflare Worker + R2, versioned aliases) | Done — needs your Cloudflare login to deploy |
+| ECI results + affidavit loader (representatives on scorecards) | Next |
+| CI deploy jobs | Next |
 
 ## Rules this codebase enforces
 
@@ -147,4 +210,6 @@ routes, and add any OpenRouter model with provider options. From the review scre
 - Full article text stays private; the public site shows headlines, short excerpts and links.
 - Propaganda spans and stance evidence must be exact quotes found in the article. Anything else is dropped.
 - The scraper refuses private/LAN addresses (SSRF guard) and respects robots.txt.
+- Fact-check verdicts must cite retrieved evidence; the agent never publishes. An editor always decides.
+- Push is sent only to known browser push services, at most one alert a day per subscriber.
 - Same rubric for every party; party colours are never used to encode scores.

@@ -16,6 +16,7 @@ from ..deps import Staff, current_staff, db, require
 from ..errors import ApiError
 from ..revalidate import revalidate_paths
 from ..schemas import (
+    ClaimDecision,
     ClaimUpdate,
     LlmStatus,
     ModeUpdate,
@@ -94,10 +95,19 @@ async def analysis_detail(
     )
     claims = await fetch_all(
         conn,
-        """select id::text as id, text, type::text as type, checkworthiness, verdict::text as verdict, status::text as status
-           from claims where analysis_id = cast(:id as uuid)""",
+        """select id::text as id, text, type::text as type, checkworthiness, verdict::text as verdict,
+                  verdict_explanation, status::text as status, suggested_verdict::text as suggested_verdict,
+                  suggested_explanation, suggested_confidence, factcheck_status, factcheck_error
+           from claims where analysis_id = cast(:id as uuid) order by checkworthiness desc nulls last""",
         {"id": analysis_id},
     )
+    for c in claims:
+        c["evidence"] = await fetch_all(
+            conn,
+            """select position, kind, title, snippet, source_url, ref_id as rating, relevance
+               from claim_evidence where claim_id = cast(:c as uuid) order by position nulls last""",
+            {"c": c["id"]},
+        )
     # Other model runs for the same article — shown side by side ("Re-run with…" / compare mode).
     alternatives = await fetch_all(
         conn,
@@ -200,6 +210,46 @@ async def update_claim(claim_id: str, body: ClaimUpdate, staff: Staff = Depends(
     return {"status": "ok"}
 
 
+@router.post("/claims/{claim_id}/factcheck")
+async def run_factcheck(claim_id: str, staff: Staff = Depends(require("reviewer"))) -> dict[str, Any]:
+    """Queue the fact-check agent for one claim (manual runs are not counted against the daily auto cap)."""
+    from nazariya_worker.app import app as proc_app
+    from nazariya_worker.tasks import factcheck_claim
+
+    async with transaction(staff.user_id) as conn:
+        n = await execute(
+            conn,
+            """update claims set factcheck_status = 'queued', factcheck_error = null
+               where id = cast(:id as uuid) and factcheck_status not in ('queued', 'running')""",
+            {"id": claim_id},
+        )
+    if not n:
+        raise ApiError(409, "already_running", "this claim is already being fact-checked")
+    async with proc_app.open_async():
+        job_id = await factcheck_claim.defer_async(claim_id=claim_id)
+    return {"queued": True, "job_id": job_id}
+
+
+@router.post("/claims/{claim_id}/decision")
+async def decide_claim(claim_id: str, body: ClaimDecision, staff: Staff = Depends(require("reviewer"))) -> dict[str, Any]:
+    """Approve or override the agent's suggested verdict; resumes the paused LangGraph run."""
+    from nazariya_worker.app import app as proc_app
+    from nazariya_worker.tasks import resume_factcheck
+
+    async with transaction() as conn:
+        row = await fetch_one(
+            conn, "select factcheck_status from claims where id = cast(:id as uuid)", {"id": claim_id}
+        )
+    if not row:
+        raise ApiError(404, "not_found", "claim not found")
+    if row["factcheck_status"] != "awaiting_review":
+        raise ApiError(409, "not_awaiting_review", f"fact-check status is {row['factcheck_status']}")
+    decision = {"approve": body.approve, "verdict": body.verdict, "explanation": body.explanation, "actor_id": staff.user_id}
+    async with proc_app.open_async():
+        await resume_factcheck.defer_async(claim_id=claim_id, decision=decision)
+    return {"status": "resuming"}
+
+
 @router.get("/stories")
 async def admin_stories(
     status: str = Query("open", pattern="^(open|published|hidden)$"),
@@ -229,6 +279,11 @@ async def publish_story(story_id: str, body: PublishStory, staff: Staff = Depend
     if not n:
         raise ApiError(404, "not_found", "story not found")
     await revalidate_paths(["/", f"/story/{story_id}", "/up"])
+    from nazariya_worker.app import app as proc_app
+    from nazariya_worker.tasks import notify_story_published
+
+    async with proc_app.open_async():
+        await notify_story_published.defer_async(story_id=story_id)
     return {"status": "published"}
 
 
@@ -396,7 +451,13 @@ async def pipeline_health(_: Staff = Depends(require("reviewer")), conn: AsyncCo
         """select node_id || ':' || case when ok then 'ok' else 'error' end as k, count(*)::int as n
            from llm_calls where created_at >= date_trunc('day', now()) group by 1""",
     )
+    loader_runs = await fetch_all(
+        conn,
+        """select distinct on (loader) loader, started_at, finished_at, ok, rows_written, unmatched, message, source
+           from loader_runs order by loader, started_at desc""",
+    )
     return {
+        "loader_runs": loader_runs,
         "articles_by_status": {r["s"]: r["n"] for r in by_status},
         "failing_feeds": failing,
         "jobs_by_queue_status": {r["k"]: r["n"] for r in jobs},

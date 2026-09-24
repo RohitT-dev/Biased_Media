@@ -1,0 +1,21 @@
+# Nazariya tile server: PMTiles on R2, served as z/x/y vector tiles.
+# First deploy:
+#   npx wrangler login
+#   npx wrangler r2 bucket create nazariya-tiles
+#   pnpm --filter @nazariya/tiles-worker deploy
+# Then set NEXT_PUBLIC_TILES_BASE_URL to the Worker URL (or a custom domain route below).
+name = "nazariya-tiles"
+main = "src/index.ts"
+compatibility_date = "2026-09-01"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "nazariya-tiles"
+
+[vars]
+# Comma-separated origins allowed to fetch tiles ("*" for any). Keep this to your site + admin + localhost.
+ALLOWED_ORIGINS = "http://localhost:3000,http://localhost:3001"
+CACHE_CONTROL = "public, max-age=3600, stale-while-revalidate=86400"
+
+# Optional custom domain (needs a zone on Cloudflare):
+# routes = [{ pattern = "tiles.example.org", custom_domain = true }]

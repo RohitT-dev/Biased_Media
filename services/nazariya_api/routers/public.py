@@ -9,7 +9,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from nazariya_core.db import fetch_all, fetch_one
+from nazariya_core.db import execute, fetch_all, fetch_one, transaction
+from nazariya_core.push import endpoint_allowed, valid_topics
+from nazariya_core.settings import get_settings
 
 from ..deps import cache, db
 from ..errors import ApiError
@@ -21,6 +23,8 @@ from ..schemas import (
     LocateResult,
     MetricMeta,
     Outlet,
+    PushSubscribe,
+    PushUnsubscribe,
     Representative,
     Scorecard,
     ScorecardMetric,
@@ -176,7 +180,9 @@ async def scorecard(unit_id: str, conn: AsyncConnection = Depends(db)) -> dict[s
                   l.period, l.value,
                   (select sv.value::float from metric_values sv join geo_units sg on sg.id = sv.geo_unit_id
                    where sv.metric_id = l.metric_id and sv.period = l.period and sg.level = 'state'
-                     and sg.state_code = :s) as state_average
+                     and sg.state_code = :s) as state_average,
+                  (select b.value::float from metric_benchmarks b
+                   where b.metric_id = l.metric_id and b.scope = 'national' and b.period = l.period) as national_average
            from latest l join metrics m on m.id = l.metric_id order by m.key""",
         {"u": unit_id, "s": unit["state_code"]},
     )
@@ -186,6 +192,7 @@ async def scorecard(unit_id: str, conn: AsyncConnection = Depends(db)) -> dict[s
             period=r["period"],
             value=r["value"],
             state_average=r["state_average"],
+            national_average=r["national_average"],
             comparison=compare(r["value"], r["state_average"], r["higher_is_better"]),  # type: ignore[arg-type]
         )
         for r in rows
@@ -313,3 +320,53 @@ async def _coverage(conn: AsyncConnection, art: dict[str, Any]) -> ArticleCovera
 @router.get("/outlets", response_model=list[Outlet], dependencies=[Depends(cache(86400))])
 async def outlets(conn: AsyncConnection = Depends(db)) -> list[dict[str, Any]]:
     return await fetch_all(conn, "select id::text as id, slug, name, domain, languages from outlets where active order by name")
+
+
+# ------------------------------------------------------------------ web push (anonymous)
+
+
+@router.get("/push/vapid-public-key")
+async def vapid_public_key() -> dict[str, str]:
+    key = get_settings().vapid_public_key
+    if not key:
+        raise ApiError(503, "push_not_configured", "VAPID keys are not set")
+    return {"key": key}
+
+
+@router.post("/push/subscribe")
+async def push_subscribe(body: PushSubscribe) -> dict[str, list[str]]:
+    """Store an anonymous push subscription for area topics. Only known browser push services are accepted."""
+    if not endpoint_allowed(body.subscription.endpoint):
+        raise ApiError(400, "endpoint_not_allowed", "unsupported push service")
+    topics = valid_topics(body.topics)
+    if not topics:
+        raise ApiError(400, "no_topics", "subscribe to at least one area topic")
+    async with transaction() as conn:
+        row = await fetch_one(
+            conn,
+            """insert into push_subscriptions (endpoint, p256dh, auth, topics, lang)
+               values (:e, :p, :a, :t, :l)
+               on conflict (endpoint) do update set p256dh = excluded.p256dh, auth = excluded.auth, lang = excluded.lang,
+                 topics = (select array(select distinct unnest(push_subscriptions.topics || excluded.topics)))[1:10],
+                 failures = 0
+               returning topics""",
+            {"e": body.subscription.endpoint, "p": body.subscription.keys.p256dh, "a": body.subscription.keys.auth,
+             "t": topics, "l": body.lang},
+        )
+    return {"topics": list(row["topics"]) if row else topics}
+
+
+@router.post("/push/unsubscribe")
+async def push_unsubscribe(body: PushUnsubscribe) -> dict[str, str]:
+    async with transaction() as conn:
+        if body.topics:
+            await execute(
+                conn,
+                """update push_subscriptions set topics = array(select unnest(topics) except select unnest(cast(:t as text[])))
+                   where endpoint = :e""",
+                {"e": body.endpoint, "t": body.topics},
+            )
+            await execute(conn, "delete from push_subscriptions where endpoint = :e and cardinality(topics) = 0", {"e": body.endpoint})
+        else:
+            await execute(conn, "delete from push_subscriptions where endpoint = :e", {"e": body.endpoint})
+    return {"status": "ok"}

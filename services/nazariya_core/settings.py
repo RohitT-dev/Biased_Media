@@ -32,6 +32,21 @@ class Settings(BaseSettings):
     # External data
     google_factcheck_api_key: str = ""
     data_gov_in_api_key: str = ""
+    # Loader sources (see README → Stats loaders). Resource IDs / URLs change; set them per deployment.
+    ncrb_ipc_resource_id: str = ""        # data.gov.in resource with district-wise IPC crimes
+    ncrb_women_resource_id: str = ""      # data.gov.in resource with district-wise crimes against women
+    jjm_source_url: str = ""              # CSV/JSON export of the JJM district view
+    pmgsy_source_url: str = ""            # CSV/GeoJSON from PMGSY GeoSadak open data
+
+    # Fact-check agent
+    factcheck_daily_cap: int = 60         # automatic fact-checks per day (manual ones from the admin are not capped)
+    factcheck_min_checkworthiness: float = 0.75
+
+    # Web Push (generate with `nazariya vapid-keys`)
+    vapid_public_key: str = ""
+    vapid_private_key: str = ""
+    vapid_subject: str = "mailto:alerts@example.org"
+    push_min_hours_between: float = 20.0  # at most ~1 alert per subscriber per day
 
     # API
     cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["http://localhost:3000", "http://localhost:3001"])

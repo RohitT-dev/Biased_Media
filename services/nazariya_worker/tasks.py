@@ -11,6 +11,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 from procrastinate import RetryStrategy
 from procrastinate.exceptions import AlreadyEnqueued
 
@@ -22,13 +23,15 @@ from nazariya_core.matching import Gazetteer, GeoName, PartyMatcher, PartyName
 from nazariya_core.net import BlockedURLError, FetchError, SafeFetcher
 from nazariya_core.prompts import ANALYSE, SUMMARISE, TRIAGE
 from nazariya_core.schemas import ArticleAnalysis, SummaryOut, TriageResult, locate_quote
+from nazariya_core.settings import get_settings
 from nazariya_core.text import excerpt, guess_lang, minhash
-from nazariya_core.urls import normalize_url, url_hash
+from nazariya_core.urls import domain_of, normalize_url, url_hash
 
 from .app import app
 from .stages.dedupe import Prior, find_duplicate
 from .stages.discover import parse_feed
 from .stages.extract import ExtractionEmpty, extract_article
+from .stages.gnews import GNewsDecodeError, GNewsDecoder, is_gnews_url
 
 configure_logging()
 log = get_logger(__name__)
@@ -159,6 +162,13 @@ async def fetch_article(article_id: str) -> str:
         art = await fetch_one(conn, "select url, status::text as status from articles where id = cast(:id as uuid)", {"id": article_id})
     if not art or art["status"] not in ("discovered", "failed"):
         return "skip"
+    if is_gnews_url(art["url"]):
+        resolved = await _resolve_gnews(article_id, art["url"])
+        if resolved is None:
+            return "duplicate"
+        if resolved == "":
+            return "failed"
+        art["url"] = resolved
     try:
         res = await fetcher().get(art["url"])
         ex = extract_article(res.text, res.final_url)
@@ -200,6 +210,51 @@ async def fetch_article(article_id: str) -> str:
         )
     await _defer(process_article, f"process:{article_id}", article_id=article_id)
     return "extracted"
+
+
+_gnews: GNewsDecoder | None = None
+
+
+async def _resolve_gnews(article_id: str, gnews_url: str) -> str | None:
+    """Swap a Google News wrapper link for the publisher URL; re-attribute the outlet; dedupe against direct feeds.
+
+    Returns the publisher URL, None when the same article already exists (this row becomes a duplicate),
+    or "" when the link can't be decoded (row marked failed).
+    """
+    global _gnews
+    if _gnews is None:
+        _gnews = GNewsDecoder()
+    try:
+        real = await _gnews.decode(gnews_url)
+    except GNewsDecodeError as e:
+        if e.retryable:
+            raise FetchError(str(e), retryable=True) from e
+        await _fail(article_id, f"gnews: {e}")
+        return ""
+    new_hash = url_hash(real)
+    async with transaction() as conn:
+        existing = await fetch_one(
+            conn, "select id::text as id from articles where url_hash = :h and id <> cast(:id as uuid)",
+            {"h": new_hash, "id": article_id},
+        )
+        if existing:
+            await execute(
+                conn,
+                "update articles set status = 'duplicate', duplicate_of = cast(:d as uuid) where id = cast(:id as uuid)",
+                {"d": existing["id"], "id": article_id},
+            )
+            return None
+        outlet = await fetch_one(
+            conn, "select id::text as id from outlets where :d = domain or :d like '%.' || domain",
+            {"d": domain_of(real)},
+        )
+        await execute(
+            conn,
+            """update articles set url = :u, url_hash = :h, canonical_url = :u,
+                 outlet_id = coalesce(cast(:o as uuid), outlet_id) where id = cast(:id as uuid)""",
+            {"u": normalize_url(real), "h": new_hash, "o": outlet["id"] if outlet else None, "id": article_id},
+        )
+    return real
 
 
 async def _fail(article_id: str, error: str) -> None:
@@ -439,7 +494,40 @@ async def analyse_article(
             log.info("escalation_unavailable", article_id=article_id)
 
     await _save_analysis(article_id, body, analysis, result, matcher, difficulty)
+    await _queue_auto_factchecks(article_id, outlet_count=art["outlet_count"] or 1)
     return result.model
+
+
+async def _queue_auto_factchecks(article_id: str, *, outlet_count: int) -> None:
+    """Fact-check the most check-worthy claims automatically, within the daily cap (free-tier budget).
+
+    Legal and statistical claims always qualify (cheap to verify against our own data); events/quotes only when
+    the story is widely covered (3+ outlets).
+    """
+    s = get_settings()
+    async with transaction() as conn:
+        done_today = await fetch_one(
+            conn,
+            """select count(*)::int as n from claims
+               where factcheck_status in ('queued', 'running')
+                  or (factcheck_status <> 'none' and factchecked_at >= date_trunc('day', now()))""",
+        )
+        budget = s.factcheck_daily_cap - (done_today["n"] if done_today else 0)
+        if budget <= 0:
+            return
+        rows = await fetch_all(
+            conn,
+            """select id::text as id, type::text as type from claims
+               where article_id = cast(:a as uuid) and status = 'draft' and factcheck_status = 'none'
+                 and checkworthiness >= :min
+               order by checkworthiness desc limit 2""",
+            {"a": article_id, "min": s.factcheck_min_checkworthiness},
+        )
+        chosen = [r for r in rows if r["type"] in ("statistic", "legal") or outlet_count >= 3][:budget]
+        for r in chosen:
+            await execute(conn, "update claims set factcheck_status = 'queued' where id = cast(:id as uuid)", {"id": r["id"]})
+    for r in chosen:
+        await _defer(factcheck_claim, f"factcheck:{r['id']}", claim_id=r["id"])
 
 
 async def _save_analysis(
@@ -540,6 +628,156 @@ async def summarise_article(article_id: str) -> str:
             },
         )
     return result.model
+
+
+# --------------------------------------------------------------------------- fact-check agent (LangGraph)
+
+_http: httpx.AsyncClient | None = None
+
+
+def http() -> httpx.AsyncClient:
+    global _http
+    if _http is None:
+        _http = httpx.AsyncClient(timeout=30)
+    return _http
+
+
+@app.task(queue="cloud-llm", name="factcheck_claim", retry=LLM_RETRY)
+async def factcheck_claim(claim_id: str) -> str:
+    """Run the fact-check agent until it pauses for editor review (suggested verdict + numbered evidence)."""
+    from nazariya_core.factcheck.graph import start_factcheck
+
+    return await start_factcheck(claim_id, router(), http())
+
+
+@app.task(queue="cloud-llm", name="resume_factcheck")
+async def resume_factcheck(claim_id: str, decision: dict[str, Any]) -> str:
+    """Resume a paused fact-check with the editor's decision (approve / override verdict)."""
+    from nazariya_core.factcheck.graph import resume_factcheck as _resume
+
+    await _resume(claim_id, decision, router(), http())
+    return "done"
+
+
+# --------------------------------------------------------------------------- web push
+
+
+@app.task(queue="io", name="notify_story_published")
+async def notify_story_published(story_id: str) -> dict[str, int]:
+    """Push "new verified story in your area" to subscribers of the story's constituencies/districts.
+
+    At most one alert per subscriber per `push_min_hours_between` hours, and never twice for the same story.
+    """
+    from nazariya_core import push
+
+    s = get_settings()
+    if not s.vapid_private_key:
+        return {"skipped": 1}
+    async with transaction() as conn:
+        story = await fetch_one(
+            conn,
+            """select id::text as id, coalesce(neutral_title, title) as title, outlet_count from stories
+               where id = cast(:id as uuid) and status = 'published'""",
+            {"id": story_id},
+        )
+        if not story:
+            return {"skipped": 1}
+        units = await fetch_all(
+            conn,
+            """select distinct g.level::text as level, g.code, p.code as parent_code, p.level::text as parent_level
+               from story_members sm join article_geo ag on ag.article_id = sm.article_id
+               join geo_units g on g.id = ag.geo_unit_id left join geo_units p on p.id = g.parent_id
+               where sm.story_id = cast(:id as uuid) and ag.confidence >= 0.6""",
+            {"id": story_id},
+        )
+        topics = sorted({f"{u['level']}:{u['code']}" for u in units if u["level"] in ("ac", "district")}
+                        | {f"district:{u['parent_code']}" for u in units if u["parent_level"] == "district"})
+        if not topics:
+            return {"no_topics": 1}
+        subs = await fetch_all(
+            conn,
+            """select s.id::text as id, s.endpoint, s.p256dh, s.auth, s.lang from push_subscriptions s
+               where s.topics && cast(:t as text[])
+                 and (s.last_sent_at is null or s.last_sent_at < now() - make_interval(hours => :h))
+                 and not exists (select 1 from push_deliveries d where d.subscription_id = s.id
+                                 and d.story_id = cast(:story as uuid))
+               limit 5000""",
+            {"t": topics, "h": int(s.push_min_hours_between), "story": story_id},
+        )
+    sent = failed = removed = 0
+    for sub in subs:
+        body_en = f"{story['outlet_count']} outlets covered this — see how each framed it."
+        body_hi = f"{story['outlet_count']} संस्थानों ने यह ख़बर दी — देखें किसने कैसे दिखाई।"
+        result = await push.send(
+            sub,
+            {"title": story["title"], "body": body_hi if sub["lang"] == "hi" else body_en,
+             "url": f"/story/{story_id}", "tag": f"story-{story_id}"},
+        )
+        async with transaction() as conn:
+            if result.gone:
+                await execute(conn, "delete from push_subscriptions where id = cast(:id as uuid)", {"id": sub["id"]})
+                removed += 1
+                continue
+            await execute(
+                conn,
+                """insert into push_deliveries (subscription_id, story_id, ok, status)
+                   values (cast(:s as uuid), cast(:st as uuid), :ok, :code) on conflict do nothing""",
+                {"s": sub["id"], "st": story_id, "ok": result.ok, "code": result.status},
+            )
+            await execute(
+                conn,
+                """update push_subscriptions set last_sent_at = case when :ok then now() else last_sent_at end,
+                     failures = case when :ok then 0 else failures + 1 end where id = cast(:id as uuid)""",
+                {"ok": result.ok, "id": sub["id"]},
+            )
+        sent += int(result.ok)
+        failed += int(not result.ok)
+    log.info("push_fanout", story_id=story_id, topics=topics, sent=sent, failed=failed, removed=removed)
+    return {"sent": sent, "failed": failed, "removed": removed}
+
+
+# --------------------------------------------------------------------------- stats loaders
+
+
+@app.periodic(cron="0 3 2 * *")  # 02:00 UTC on the 2nd of every month
+@app.task(queue="io", name="refresh_stats")
+async def refresh_stats(timestamp: int) -> dict[str, str]:
+    """Re-run every loader that has a configured source. Failures are recorded per loader, not fatal."""
+    from .loaders.common import datagov_records, read_source
+    from .loaders.jjm import load_jjm
+    from .loaders.mospi import load_mospi
+    from .loaders.ncrb import load_ncrb
+    from .loaders.pmgsy import load_pmgsy
+
+    s = get_settings()
+    report: dict[str, str] = {}
+
+    async def attempt(name: str, coro: Any) -> None:
+        try:
+            await coro
+            report[name] = "ok"
+        except Exception as e:  # noqa: BLE001 — each loader is independent
+            report[name] = f"failed: {e}"
+            log.warning("loader_failed", loader=name, error=str(e))
+
+    async def ncrb(resource_id: str, kind: str) -> None:
+        rows = await datagov_records(resource_id, s.data_gov_in_api_key)
+        await load_ncrb(rows, kind=kind, source=f"data.gov.in:{resource_id}")
+
+    async def from_url(url: str, loader: Any, with_features: bool = False) -> None:
+        rows, feats = await read_source(url)
+        await (loader(rows, feats, source=url) if with_features else loader(rows, source=url))
+
+    if s.ncrb_ipc_resource_id:
+        await attempt("ncrb_ipc", ncrb(s.ncrb_ipc_resource_id, "ipc"))
+    if s.ncrb_women_resource_id:
+        await attempt("ncrb_women", ncrb(s.ncrb_women_resource_id, "women"))
+    if s.jjm_source_url:
+        await attempt("jjm", from_url(s.jjm_source_url, load_jjm))
+    if s.pmgsy_source_url:
+        await attempt("pmgsy", from_url(s.pmgsy_source_url, load_pmgsy, with_features=True))
+    await attempt("mospi_plfs", load_mospi())
+    return report
 
 
 # --------------------------------------------------------------------------- ops

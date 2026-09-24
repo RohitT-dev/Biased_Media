@@ -179,45 +179,129 @@ function ArticleText({ body, spans, decisions }: { body: string; spans: AdminSpa
 
 function Claims({ claims }: { claims: AnalysisDetail["claims"] }) {
   const qc = useQueryClient();
+  const refresh = () => qc.invalidateQueries({ queryKey: ["admin", "analysis"] });
   const update = useMutation({
     mutationFn: (v: { id: string; verdict: Verdict | null; status: string }) =>
       api.admin.updateClaim(v.id, { verdict: v.verdict, status: v.status }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["admin", "analysis"] }),
+    onSuccess: refresh,
   });
+  const run = useMutation({ mutationFn: (id: string) => api.admin.runFactcheck(id), onSuccess: refresh });
+  const decide = useMutation({
+    mutationFn: (v: { id: string; approve: boolean; verdict?: Verdict | null }) =>
+      api.admin.decideClaim(v.id, { approve: v.approve, verdict: v.verdict ?? null }),
+    onSuccess: refresh,
+  });
+  const [overrides, setOverrides] = useState<Record<string, Verdict | "">>({});
+
   return (
-    <div className="card flex flex-col gap-3 p-4">
-      <h2 className="font-medium">Claims</h2>
+    <div className="card flex flex-col gap-4 p-4">
+      <h2 className="font-medium">Claims &amp; fact-checks</h2>
       {claims.length === 0 ? <p className="text-sm text-[var(--color-ink-muted)]">No check-worthy claims.</p> : null}
       {claims.map((c) => (
-        <div key={c.id} className="flex flex-col gap-1 text-sm">
+        <div key={c.id} className="flex flex-col gap-2 border-t border-[var(--color-line)] pt-3 text-sm first:border-t-0 first:pt-0">
           <p>
-            {c.text} <span className="text-xs text-[var(--color-ink-muted)]">({c.type}, {c.checkworthiness?.toFixed(2)})</span>
+            {c.text}{" "}
+            <span className="text-xs text-[var(--color-ink-muted)]">
+              ({c.type}, check-worthiness {c.checkworthiness?.toFixed(2) ?? "—"}) · fact-check: {c.factcheck_status}
+            </span>
           </p>
-          <div className="flex items-center gap-2">
-            <select
-              className="btn"
-              value={c.verdict ?? ""}
-              onChange={(e) =>
-                update.mutate({ id: c.id, verdict: (e.target.value || null) as Verdict | null, status: c.status })
-              }
-            >
-              <option value="">Verdict…</option>
-              {(Object.keys(VERDICTS) as Verdict[]).map((v) => (
-                <option key={v} value={v}>
-                  {VERDICTS[v].en}
-                </option>
+
+          {c.suggested_verdict ? (
+            <div className="rounded-md bg-[var(--color-surface-muted)] p-2">
+              <p>
+                <strong>Agent suggests: {VERDICTS[c.suggested_verdict].en}</strong>
+                <span className="text-xs text-[var(--color-ink-muted)]"> (confidence {c.suggested_confidence?.toFixed(2) ?? "—"})</span>
+              </p>
+              {c.suggested_explanation ? <p className="mt-1">{c.suggested_explanation}</p> : null}
+            </div>
+          ) : null}
+
+          {c.evidence.length > 0 ? (
+            <ol className="flex flex-col gap-1 text-xs">
+              {c.evidence.map((e) => (
+                <li key={`${c.id}-${e.position}`}>
+                  <span className="font-mono">[{e.position}]</span> <span className="rounded border px-1">{e.kind}</span>{" "}
+                  {e.source_url ? (
+                    <a className="underline" href={e.source_url} target="_blank" rel="noreferrer">
+                      {e.title}
+                    </a>
+                  ) : (
+                    e.title
+                  )}
+                  {e.rating ? <span className="text-[var(--color-warn)]"> — {e.rating}</span> : null}
+                  {e.snippet ? <span className="block text-[var(--color-ink-muted)]">{e.snippet.slice(0, 280)}</span> : null}
+                </li>
               ))}
-            </select>
-            <button
-              className="btn"
-              disabled={!c.verdict || c.status === "approved"}
-              onClick={() => update.mutate({ id: c.id, verdict: c.verdict, status: "approved" })}
-            >
-              {c.status === "approved" ? "Published" : "Approve claim"}
-            </button>
+            </ol>
+          ) : null}
+
+          {c.factcheck_error ? <p className="text-xs text-[var(--color-neg)]">Agent error: {c.factcheck_error}</p> : null}
+
+          <div className="flex flex-wrap items-center gap-2">
+            {c.factcheck_status === "awaiting_review" ? (
+              <>
+                <button className="btn btn-primary" disabled={decide.isPending} onClick={() => decide.mutate({ id: c.id, approve: true })}>
+                  Accept suggestion
+                </button>
+                <select
+                  className="btn"
+                  value={overrides[c.id] ?? ""}
+                  onChange={(e) => setOverrides((o) => ({ ...o, [c.id]: e.target.value as Verdict | "" }))}
+                >
+                  <option value="">Override verdict…</option>
+                  {(Object.keys(VERDICTS) as Verdict[]).map((v) => (
+                    <option key={v} value={v}>
+                      {VERDICTS[v].en}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  className="btn"
+                  disabled={!overrides[c.id] || decide.isPending}
+                  onClick={() => decide.mutate({ id: c.id, approve: true, verdict: overrides[c.id] as Verdict })}
+                >
+                  Publish override
+                </button>
+                <button className="btn" disabled={decide.isPending} onClick={() => decide.mutate({ id: c.id, approve: false })}>
+                  Reject claim
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  className="btn"
+                  disabled={run.isPending || c.factcheck_status === "queued" || c.factcheck_status === "running"}
+                  onClick={() => run.mutate(c.id)}
+                >
+                  {c.factcheck_status === "none" || c.factcheck_status === "failed" ? "Run fact-check" : "Re-run fact-check"}
+                </button>
+                <select
+                  className="btn"
+                  value={c.verdict ?? ""}
+                  onChange={(e) => update.mutate({ id: c.id, verdict: (e.target.value || null) as Verdict | null, status: c.status })}
+                >
+                  <option value="">Manual verdict…</option>
+                  {(Object.keys(VERDICTS) as Verdict[]).map((v) => (
+                    <option key={v} value={v}>
+                      {VERDICTS[v].en}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  className="btn"
+                  disabled={!c.verdict || c.status === "approved"}
+                  onClick={() => update.mutate({ id: c.id, verdict: c.verdict, status: "approved" })}
+                >
+                  {c.status === "approved" ? "Published" : "Publish"}
+                </button>
+              </>
+            )}
           </div>
         </div>
       ))}
+      {run.isError || decide.isError ? (
+        <p className="text-xs text-[var(--color-neg)]">{String(run.error ?? decide.error)}</p>
+      ) : null}
     </div>
   );
 }

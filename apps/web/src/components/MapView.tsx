@@ -21,6 +21,7 @@ import {
   choroplethLayers,
   indiaWorldviewFilter,
   rampFor,
+  roadsLayer,
   tileUrl,
   type Expression,
   type GeoLevel,
@@ -48,6 +49,7 @@ export function MapView({ state, lang }: { state: string; lang: Lang }) {
   const level = (params.get("level") === "ac" ? "ac" : "district") as GeoLevel;
   const metric = params.get("metric") ?? METRIC_LAYERS[0].key;
   const selectedCode = params.get("sel");
+  const showRoads = params.get("roads") === "1";
 
   const setParam = useCallback(
     (patch: Record<string, string | null>) => {
@@ -145,6 +147,10 @@ export function MapView({ state, lang }: { state: string; lang: Lang }) {
               </button>
             ))}
           </div>
+          <label className="flex items-center gap-1">
+            <input type="checkbox" checked={showRoads} onChange={(e) => setParam({ roads: e.target.checked ? "1" : null })} />
+            {lang === "hi" ? "ग्रामीण सड़कें" : "Rural roads"}
+          </label>
           <button type="button" className="ml-auto underline" onClick={() => setShowTable((s) => !s)}>
             {showTable ? (lang === "hi" ? "नक्शा देखें" : "Show map") : lang === "hi" ? "तालिका देखें" : "View as table"}
           </button>
@@ -199,6 +205,7 @@ export function MapView({ state, lang }: { state: string; lang: Lang }) {
                 {layers.map((l) => (
                   <Layer key={l.id} {...(l as unknown as LayerProps)} />
                 ))}
+                {showRoads ? <Layer {...(roadsLayer() as unknown as LayerProps)} /> : null}
               </Source>
             </Map>
             {legend.length > 0 ? (

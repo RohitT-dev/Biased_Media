@@ -57,6 +57,7 @@ class ScorecardMetric(BaseModel):
     period: str
     value: float
     state_average: float | None = None
+    national_average: float | None = None
     comparison: Literal["better", "worse", "similar", "n/a"]
 
 
@@ -135,6 +136,27 @@ class Outlet(BaseModel):
     languages: list[str]
 
 
+class PushKeys(BaseModel):
+    p256dh: str = Field(max_length=200)
+    auth: str = Field(max_length=100)
+
+
+class PushSubscription(BaseModel):
+    endpoint: str = Field(max_length=1000)
+    keys: PushKeys
+
+
+class PushSubscribe(BaseModel):
+    subscription: PushSubscription
+    topics: list[str] = Field(description="e.g. ['ac:UP-173', 'district:UP-162']")
+    lang: Literal["en", "hi"] = "en"
+
+
+class PushUnsubscribe(BaseModel):
+    endpoint: str
+    topics: list[str] | None = Field(default=None, description="Omit to remove the subscription entirely")
+
+
 # ---------------------------------------------------------------- admin
 
 
@@ -172,6 +194,14 @@ class ClaimUpdate(BaseModel):
     verdict: Verdict | None = None
     verdict_explanation: str | None = None
     status: Literal["draft", "approved", "rejected"] | None = None
+
+
+class ClaimDecision(BaseModel):
+    """Editor decision that resumes a paused fact-check run."""
+
+    approve: bool = True
+    verdict: Verdict | None = Field(default=None, description="Override the suggested verdict")
+    explanation: str | None = None
 
 
 class PublishStory(BaseModel):
@@ -244,7 +274,19 @@ class OpenRouterModel(BaseModel):
     is_free: bool
 
 
+class LoaderRunOut(BaseModel):
+    loader: str
+    started_at: datetime
+    finished_at: datetime | None
+    ok: bool | None
+    rows_written: int | None
+    unmatched: list[str]
+    message: str | None
+    source: str | None
+
+
 class PipelineHealth(BaseModel):
+    loader_runs: list[LoaderRunOut] = []
     articles_by_status: dict[str, int]
     failing_feeds: list[dict[str, object]]
     jobs_by_queue_status: dict[str, int]
