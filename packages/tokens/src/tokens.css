@@ -1,0 +1,43 @@
+/* Tailwind v4 theme tokens — import after `@import "tailwindcss";` */
+@theme {
+  --color-bg: #fbfaf7;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f2f0ea;
+  --color-ink: #1c1b18;
+  --color-ink-muted: #5f5b52;
+  --color-line: #e2ded3;
+  --color-accent: #2f5d8a;
+  --color-pos: #1f7a4d;
+  --color-warn: #a8650b;
+  --color-neg: #b3261e;
+  --font-sans: "Noto Sans", "Noto Sans Devanagari", system-ui, sans-serif;
+  --radius-card: 12px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --color-bg: #121212;
+    --color-surface: #1b1b1a;
+    --color-surface-muted: #242422;
+    --color-ink: #f1efe9;
+    --color-ink-muted: #aaa59a;
+    --color-line: #34322d;
+    --color-accent: #8db4dc;
+    --color-pos: #63c08f;
+    --color-warn: #e0a44a;
+    --color-neg: #f0877f;
+  }
+}
+
+:root[data-theme="dark"] {
+  --color-bg: #121212;
+  --color-surface: #1b1b1a;
+  --color-surface-muted: #242422;
+  --color-ink: #f1efe9;
+  --color-ink-muted: #aaa59a;
+  --color-line: #34322d;
+  --color-accent: #8db4dc;
+  --color-pos: #63c08f;
+  --color-warn: #e0a44a;
+  --color-neg: #f0877f;
+}

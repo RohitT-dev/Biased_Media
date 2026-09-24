@@ -1,0 +1,42 @@
+@import "tailwindcss";
+@import "@nazariya/tokens/tokens.css";
+
+html,
+body {
+  background: var(--color-bg);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}
+
+.card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-card);
+}
+
+.btn {
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.875rem;
+  background: var(--color-surface);
+}
+.btn-primary {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: white;
+}
+.btn:disabled {
+  opacity: 0.5;
+}
+
+mark[data-technique] {
+  background: color-mix(in srgb, var(--color-warn) 25%, transparent);
+  border-bottom: 2px solid var(--color-warn);
+  padding: 0 1px;
+}
+mark[data-rejected="true"] {
+  background: transparent;
+  border-bottom: 2px dashed var(--color-line);
+  text-decoration: line-through;
+}

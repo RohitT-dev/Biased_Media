@@ -1,0 +1,27 @@
+# deps
+node_modules/
+.pnpm-store/
+.venv/
+__pycache__/
+*.pyc
+
+# builds
+.next/
+dist/
+.turbo/
+*.tsbuildinfo
+*.pmtiles
+tiles/out/
+
+# env + secrets
+.env
+.env.*
+!.env.example
+
+# tooling
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+coverage/
+.DS_Store
+supabase/.temp/

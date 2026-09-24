@@ -1,0 +1,23 @@
+{
+  "name": "nazariya",
+  "private": true,
+  "description": "Nazariya — Same news. Different nazariya. Local stats + media-bias analysis for India (UP first).",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "gen:api": "pnpm --filter @nazariya/api-client gen",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "prettier": "^3.6.0",
+    "turbo": "^2.5.0",
+    "typescript": "^5.9.3"
+  }
+}
