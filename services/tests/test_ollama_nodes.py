@@ -28,7 +28,8 @@ async def test_list_models() -> None:
     def handler(req: httpx.Request) -> httpx.Response:
         if req.url.path == "/api/tags":
             return httpx.Response(200, json={"models": [
-                {"name": "qwen3:4b", "size": 2_500_000_000, "details": {"family": "qwen3", "parameter_size": "4.0B"}},
+                {"name": "qwen3:4b", "size": 2_500_000_000,
+                 "details": {"family": "qwen3", "parameter_size": "4.0B"}},
                 {"name": "bge-m3:latest", "size": 1_200_000_000, "details": {"family": "bert"}},
             ]})
         return httpx.Response(200, json={"version": "0.12.0"})
@@ -47,3 +48,27 @@ async def test_list_models_unreachable() -> None:
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         with pytest.raises(ollama.OllamaError, match="OLLAMA_HOST"):
             await ollama.list_models(client, "http://10.0.0.5:11434/v1")
+
+
+@pytest.mark.parametrize(
+    "url", ["http://192.168.1.50:11434/v1", "http://10.0.0.5:11434/v1", "http://127.0.0.1:11434/v1",
+            "http://100.101.102.103:11434/v1", "http://[fd00::5]:11434/v1"],
+)
+async def test_ensure_lan_allows_private(url: str) -> None:
+    await ollama.ensure_lan(url)
+
+
+@pytest.mark.parametrize(
+    "url", ["http://169.254.169.254/v1", "http://8.8.8.8:11434/v1", "http://0.0.0.0:11434/v1",
+            "http://[::ffff:169.254.169.254]/v1"],
+)
+async def test_ensure_lan_blocks_public_and_metadata(url: str) -> None:
+    with pytest.raises(ollama.OllamaError):
+        await ollama.ensure_lan(url)
+
+
+async def test_list_models_refuses_public_host() -> None:
+    transport = httpx.MockTransport(lambda r: httpx.Response(200, json={}))
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(ollama.OllamaError, match="local network"):
+            await ollama.list_models(client, "http://1.1.1.1:11434/v1")

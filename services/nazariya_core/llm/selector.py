@@ -50,7 +50,7 @@ def eligibility_problem(route: Route, node: Node | None, req: RouteRequest, sett
         return "daily quota exhausted"
     if route.context_window and req.input_tokens and req.input_tokens * 1.2 + 1024 > route.context_window:
         return "input too long for context window"
-    if route.is_paid:
+    if route.is_paid or node.kind == "anthropic":  # Claude is always paid, whatever the route row says
         # An explicit on-demand pick of a paid model is still subject to the cap.
         if mode in ("save_quota", "local_only") and not req.force_model:
             return f"paid routes off in mode {mode}"

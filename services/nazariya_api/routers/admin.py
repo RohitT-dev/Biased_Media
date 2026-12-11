@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from typing import Any
 
@@ -393,6 +394,12 @@ async def upsert_ollama_node(body: OllamaNodeUpsert, staff: Staff = Depends(requ
     if not ollama.NODE_ID_RE.match(node_id):
         raise ApiError(422, "bad_id", "Name: lowercase letters, digits, - and _ (max 32), e.g. gpu-pc")
     url = _ollama_url(body.address)
+    try:
+        await ollama.ensure_lan(url)
+    except ollama.OllamaError as e:
+        raise ApiError(422, "not_lan", str(e)) from e
+    if body.privacy_ok and not staff.can("owner"):
+        raise ApiError(403, "forbidden", "Only an owner can let a node receive private (internal/admin) text")
     async with transaction(staff.user_id) as conn:
         existing = await fetch_one(conn, "select kind::text as kind from llm_nodes where id = :id", {"id": node_id})
         if existing and existing["kind"] != "ollama_local":
@@ -435,9 +442,27 @@ async def _node_status(node_id: str) -> dict[str, Any]:
     return n
 
 
+async def _check_paid_route(conn: AsyncConnection, body: RouteUpsert) -> RouteUpsert:
+    """Claude is billed per token: its routes are always paid and need valid prices for the spending cap."""
+    node = await fetch_one(conn, "select kind::text as kind from llm_nodes where id = :id", {"id": body.node_id})
+    if not node:
+        raise ApiError(422, "unknown_node", f"No LLM node '{body.node_id}'")
+    if node["kind"] == "anthropic":
+        try:
+            p_in = float(body.params["price_in_per_mtok"])  # type: ignore[arg-type]
+            p_out = float(body.params["price_out_per_mtok"])  # type: ignore[arg-type]
+        except (KeyError, TypeError, ValueError) as e:
+            raise ApiError(422, "prices_required", "Claude routes need price_in_per_mtok and price_out_per_mtok") from e
+        if not (math.isfinite(p_in) and math.isfinite(p_out) and p_in >= 0 and p_out >= 0):
+            raise ApiError(422, "prices_required", "Prices must be non-negative numbers")
+        body = body.model_copy(update={"is_paid": True})
+    return body
+
+
 @router.post("/model-routes", response_model=ModelRouteOut)
 async def create_route(body: RouteUpsert, staff: Staff = Depends(require("data_admin"))) -> dict[str, Any]:
     async with transaction(staff.user_id) as conn:
+        body = await _check_paid_route(conn, body)
         row = await fetch_one(
             conn,
             """insert into model_routes (stage, node_id, model, priority, params, is_paid, context_window, pinned, active)
@@ -460,6 +485,7 @@ async def create_route(body: RouteUpsert, staff: Staff = Depends(require("data_a
 @router.put("/model-routes/{route_id}", response_model=ModelRouteOut)
 async def update_route(route_id: str, body: RouteUpsert, staff: Staff = Depends(require("data_admin"))) -> dict[str, Any]:
     async with transaction(staff.user_id) as conn:
+        body = await _check_paid_route(conn, body)
         if body.pinned:  # one pinned route per stage
             await execute(
                 conn, "update model_routes set pinned = false where stage = :s and id <> cast(:id as uuid)",

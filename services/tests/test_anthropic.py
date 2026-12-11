@@ -93,7 +93,8 @@ def test_body_uses_output_config_and_drops_unsupported_params():
 
 def test_cost_from_route_prices():
     assert claude.cost_usd(ROUTE, {"input_tokens": 1_000_000, "output_tokens": 100_000}) == pytest.approx(3.0)
-    assert claude.cost_usd(Route("x", "analyse", "anthropic", "m"), {"input_tokens": 10}) is None
+    # no saved price and unknown model: charged at the high fallback, never "free"
+    assert claude.cost_usd(Route("x", "analyse", "anthropic", "m"), {"input_tokens": 10}) == pytest.approx(0.00015)
 
 
 def test_refusal_is_not_retried_on_same_route():
@@ -149,3 +150,17 @@ def test_missing_key_fails_fast_and_embed_is_refused():
                 await transport.embed(client, NODE, ROUTE, "sk", ["x"])
 
     _run(go())
+
+
+def test_cost_never_unknown_for_claude() -> None:
+    from nazariya_core.llm import anthropic as claude
+    from nazariya_core.llm.types import Route
+
+    def route(model: str, params: dict) -> Route:
+        return Route(id="r", stage="analyse", node_id="anthropic", model=model, priority=1, params=params,
+                     is_paid=True, context_window=None, pinned=False, active=True)
+
+    usage = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
+    assert claude.cost_usd(route("claude-sonnet-5-5", {"price_in_per_mtok": 1, "price_out_per_mtok": 2}), usage) == 3
+    assert claude.cost_usd(route("claude-sonnet-5-5", {}), usage) == 12  # list price
+    assert claude.cost_usd(route("claude-new-x", {"price_in_per_mtok": "nan"}), usage) == 90  # high fallback

@@ -17,6 +17,7 @@ Claude has no embeddings endpoint; `embed` stages must stay on Ollama.
 from __future__ import annotations
 
 import copy
+import math
 import time
 from typing import Any
 
@@ -141,11 +142,24 @@ def build_body(
     return body
 
 
-def cost_usd(route: Route, usage: dict[str, Any]) -> float | None:
-    p_in = route.params.get("price_in_per_mtok")
-    p_out = route.params.get("price_out_per_mtok")
-    if p_in is None or p_out is None:
-        return None
+# For Claude routes with no valid saved prices: deliberately high, so spend is over- not under-counted.
+FALLBACK_PRICES: tuple[float, float] = (15.0, 75.0)
+
+
+def route_prices(route: Route) -> tuple[float, float]:
+    """Per-1M-token (input, output) prices: saved on the route, else list price, else a high default."""
+    try:
+        p_in = float(route.params["price_in_per_mtok"])
+        p_out = float(route.params["price_out_per_mtok"])
+        if math.isfinite(p_in) and math.isfinite(p_out) and p_in >= 0 and p_out >= 0:
+            return p_in, p_out
+    except (KeyError, TypeError, ValueError):
+        pass
+    return KNOWN_PRICES.get(route.model, FALLBACK_PRICES)
+
+
+def cost_usd(route: Route, usage: dict[str, Any]) -> float:
+    p_in, p_out = route_prices(route)
     # Cache writes/reads are billed differently; charging them at the input price over-estimates, which is the
     # safe direction for a spending cap.
     tokens_in = sum(

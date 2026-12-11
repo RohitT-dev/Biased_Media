@@ -292,7 +292,7 @@ class OllamaNodeUpsert(BaseModel):
 
     id: str = Field(description="Short name, e.g. 'gpu-pc' (lowercase letters, digits, - and _)")
     address: str = Field(description="IP or hostname, optionally with port: 192.168.1.50 or 192.168.1.50:11434")
-    privacy_ok: bool = Field(default=True, description="May receive internal/admin text (true for your own machines)")
+    privacy_ok: bool = Field(default=False, description="May receive internal/admin text (owner only)")
     enabled: bool = True
     notes: str | None = None
 
