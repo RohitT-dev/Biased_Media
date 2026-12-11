@@ -87,7 +87,7 @@ Run models on a PC with a GPU and use them from the admin.
    `sudo systemctl edit ollama` → `Environment="OLLAMA_HOST=0.0.0.0"`). Allow TCP 11434 from your LAN only.
    Pull models: `ollama pull qwen3:4b && ollama pull bge-m3`.
 2. Admin → **Models & routing** → **Ollama on other PCs**: give it a name (e.g. `gpu-pc`) and its address
-   (`192.168.1.50`), **Test connection** (lists the installed models), **Save PC**.
+   (its **IP address**, e.g. `192.168.1.50`; names are refused), **Test connection** (lists the installed models), **Save PC**.
 3. **Add a model from an Ollama PC**: pick the PC, click a model, choose the stage and priority, **Add**.
    The workers use it within ~30 s; the node's health shows in the Nodes table, where it can be switched off.
 

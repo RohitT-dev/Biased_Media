@@ -305,8 +305,9 @@ async def llm_status(_: Staff = Depends(require("reviewer")), conn: AsyncConnect
     s = await fetch_one(conn, "select mode::text as mode, paid_cap_usd::float as paid_cap_usd from llm_settings where id = 1")
     spent = await fetch_one(
         conn,
-        """select coalesce(sum(c.cost_usd), 0)::float as spent from llm_calls c join model_routes r on r.id = c.route_id
-           where r.is_paid and c.created_at >= date_trunc('day', now())""",
+        # Every call's recorded cost counts (free calls cost 0), whatever the route is flagged as now.
+        """select coalesce(sum(c.cost_usd), 0)::float as spent from llm_calls c
+           where c.created_at >= date_trunc('day', now())""",
     )
     nodes = await fetch_all(
         conn,
@@ -395,7 +396,7 @@ async def upsert_ollama_node(body: OllamaNodeUpsert, staff: Staff = Depends(requ
         raise ApiError(422, "bad_id", "Name: lowercase letters, digits, - and _ (max 32), e.g. gpu-pc")
     url = _ollama_url(body.address)
     try:
-        await ollama.ensure_lan(url)
+        ollama.ensure_lan(url)
     except ollama.OllamaError as e:
         raise ApiError(422, "not_lan", str(e)) from e
     if body.privacy_ok and not staff.can("owner"):

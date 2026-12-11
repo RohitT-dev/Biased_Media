@@ -85,9 +85,10 @@ class LLMRouter:
             s = await fetch_one(conn, "select mode::text as mode, paid_cap_usd, weights from llm_settings where id = 1")
             spent = await fetch_one(
                 conn,
+                # Every call's recorded cost counts (free calls cost 0): flipping a route's is_paid flag
+                # afterwards can't hide spend already made.
                 """select coalesce(sum(c.cost_usd), 0) as spent from llm_calls c
-                   join model_routes r on r.id = c.route_id
-                   where r.is_paid and c.created_at >= date_trunc('day', now())""",
+                   where c.created_at >= date_trunc('day', now())""",
             )
         nodes: dict[str, Node] = {}
         for r in node_rows:
@@ -98,6 +99,10 @@ class LLMRouter:
                     base_url = ollama.normalize_base_url(local_urls[r["id"]])
                 except ollama.OllamaError:
                     log.warning("bad_ollama_nodes_entry", node=r["id"], value=local_urls[r["id"]])
+            elif r["kind"] == "ollama_local" and not ollama.is_lan_url(base_url):
+                # Saved addresses must be LAN IPs (the admin enforces it; this also covers rows edited by hand).
+                log.warning("ollama_node_not_lan", node=r["id"], base_url=base_url)
+                r = {**r, "enabled": False}
             nodes[r["id"]] = Node(**{**r, "base_url": base_url})
         routes = [Route(**{**r, "params": as_json(r["params"]) or {}}) for r in route_rows]
         quality = {(r["stage"], r["model"]): float(r["score"]) for r in quality_rows}

@@ -6,10 +6,8 @@ Ollama's native API (`/api/tags`) to list the models installed on a machine, to 
 
 from __future__ import annotations
 
-import asyncio
 import ipaddress
 import re
-import socket
 import time
 from typing import Any
 from urllib.parse import urlsplit
@@ -62,20 +60,29 @@ def _is_lan(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     return ip.is_loopback or ip.is_private or (isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT)
 
 
-async def ensure_lan(base_url: str) -> None:
-    """Ollama nodes must be in your own network: every address the host resolves to must be private."""
+def ensure_lan(base_url: str) -> None:
+    """Ollama nodes must be in your own network, given by IP address (a hostname could later be re-pointed
+    elsewhere by DNS, so names are refused). 'localhost' means this machine."""
     host = urlsplit(base_url).hostname or ""
+    if host == "localhost":
+        return
     try:
-        infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    except OSError as e:
-        raise OllamaError(f"Can't resolve {host!r}; use the PC's IP address, e.g. 192.168.1.50") from e
-    addrs = {ipaddress.ip_address(i[4][0].split("%", 1)[0]) for i in infos}
-    bad = sorted(str(a) for a in addrs if not _is_lan(a))
-    if not addrs or bad:
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError as e:
+        raise OllamaError(f"Use the PC's IP address (e.g. 192.168.1.50), not a name: {host!r}") from e
+    if not _is_lan(ip):
         raise OllamaError(
-            f"{host} resolves to {', '.join(bad) or 'nothing'}: only machines in your local network "
-            "(192.168.x.x, 10.x.x.x, 172.16-31.x.x, Tailscale 100.x) can be Ollama nodes"
+            f"{ip} is not in your local network: only 192.168.x.x, 10.x.x.x, 172.16-31.x.x, "
+            "Tailscale 100.x or this machine can be Ollama nodes"
         )
+
+
+def is_lan_url(base_url: str) -> bool:
+    try:
+        ensure_lan(base_url)
+    except OllamaError:
+        return False
+    return True
 
 
 def server_root(base_url: str) -> str:
@@ -86,7 +93,7 @@ def server_root(base_url: str) -> str:
 
 async def list_models(client: httpx.AsyncClient, base_url: str, *, timeout: float = 5.0) -> dict[str, Any]:  # noqa: ASYNC109
     """Models installed on an Ollama server, plus its version and the round-trip time."""
-    await ensure_lan(base_url)
+    ensure_lan(base_url)
     root = server_root(base_url)
     started = time.monotonic()
     try:

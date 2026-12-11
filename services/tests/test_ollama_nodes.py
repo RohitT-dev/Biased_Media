@@ -54,17 +54,17 @@ async def test_list_models_unreachable() -> None:
     "url", ["http://192.168.1.50:11434/v1", "http://10.0.0.5:11434/v1", "http://127.0.0.1:11434/v1",
             "http://100.101.102.103:11434/v1", "http://[fd00::5]:11434/v1"],
 )
-async def test_ensure_lan_allows_private(url: str) -> None:
-    await ollama.ensure_lan(url)
+def test_ensure_lan_allows_private(url: str) -> None:
+    ollama.ensure_lan(url)
 
 
 @pytest.mark.parametrize(
     "url", ["http://169.254.169.254/v1", "http://8.8.8.8:11434/v1", "http://0.0.0.0:11434/v1",
-            "http://[::ffff:169.254.169.254]/v1"],
+            "http://[::ffff:169.254.169.254]/v1", "http://gpu-pc.lan:11434/v1", "http://evil.example/v1"],
 )
-async def test_ensure_lan_blocks_public_and_metadata(url: str) -> None:
+def test_ensure_lan_blocks_public_and_metadata(url: str) -> None:
     with pytest.raises(ollama.OllamaError):
-        await ollama.ensure_lan(url)
+        ollama.ensure_lan(url)
 
 
 async def test_list_models_refuses_public_host() -> None:
