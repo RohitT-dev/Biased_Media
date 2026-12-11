@@ -60,7 +60,9 @@ It asks for admin rights, then installs what's missing: WSL 2, Docker Desktop (v
 time it installs WSL / Docker it asks you to **restart Windows and run it again**. On Docker Desktop's first start,
 accept its terms in the Docker window (sign-in is optional). It sets Docker to start on login, opens the ports to
 the local network only, and logs to `.logs\db-host.log`. Leave out `-WithOllama -PullModels` if that PC only
-hosts the database; add `-Ip 192.168.1.50` if it guesses the wrong address.
+hosts the database; add `-Ip 192.168.1.50` if it guesses the wrong address. The firewall rules apply on
+**Private** networks only (set your home network to Private). Add `-AllowFrom <dev machine IP>` so only your dev
+machine can connect: the local database uses the Supabase CLI's well-known default password and keys.
 
 It starts Supabase, applies the migrations + seed, and writes `.logs/db-remote.env` with the PC's LAN address.
 Ports 54321 (API/Auth), 54322 (Postgres), 54323 (Studio) and 54324 (Mailpit) must be reachable from your LAN,

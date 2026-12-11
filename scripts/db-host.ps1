@@ -5,12 +5,15 @@
 # Run from the repo folder (it needs supabase\ and scripts\), in PowerShell:
 #   powershell -ExecutionPolicy Bypass -File scripts\db-host.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\db-host.ps1 -Ip 192.168.1.50      # if the IP guess is wrong
+#   powershell -ExecutionPolicy Bypass -File scripts\db-host.ps1 -AllowFrom 192.168.1.20   # only the dev Mac may connect
 #   powershell -ExecutionPolicy Bypass -File scripts\db-host.ps1 -WithOllama           # also install Ollama for the LAN
 #   powershell -ExecutionPolicy Bypass -File scripts\db-host.ps1 -WithOllama -PullModels   # ...and pull qwen3:4b + bge-m3
 # It asks for admin rights (UAC) itself. Safe to re-run: finished steps are skipped. If it says to restart Windows
 # (first WSL install), restart and run it again.
 param(
   [string]$Ip = "",
+  # Only these machines may connect (comma-separated IPs, e.g. your Mac's). Default: the whole local subnet.
+  [string]$AllowFrom = "",
   [switch]$WithOllama,
   [switch]$PullModels
 )
@@ -43,6 +46,7 @@ if (-not $isAdmin) {
   Write-Host "Asking for administrator rights (needed for WSL, Docker Desktop and the firewall)..."
   $argList = @("-NoExit", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"")
   if ($Ip) { $argList += @("-Ip", $Ip) }
+  if ($AllowFrom) { $argList += @("-AllowFrom", $AllowFrom) }
   if ($WithOllama) { $argList += "-WithOllama" }
   if ($PullModels) { $argList += "-PullModels" }
   Start-Process powershell -Verb RunAs -ArgumentList $argList
@@ -187,13 +191,17 @@ Get-NetConnectionProfile | Where-Object { $_.NetworkCategory -eq "Public" -and $
     Write-Host "  Network '$($_.Name)' is set to Public; set it to Private if this is your home network" -ForegroundColor Yellow
     Write-Host "  (Settings > Network & internet > your connection > Private network)."
   }
-if (-not (Get-NetFirewallRule -DisplayName "Nazariya Supabase (LAN)" -ErrorAction SilentlyContinue)) {
-  New-NetFirewallRule -DisplayName "Nazariya Supabase (LAN)" -Direction Inbound -Protocol TCP `
-    -LocalPort 54321,54322,54323,54324 -RemoteAddress LocalSubnet -Action Allow | Out-Null
-  Info "Firewall: opened ports 54321-54324 to the local network only."
-} else {
-  Info "Firewall rule already present."
+# The local CLI uses well-known defaults (Postgres password 'postgres', public demo API keys), so anyone who can
+# reach these ports has full access: allow them on Private networks only, and ideally from the dev machine only.
+$remote = if ($AllowFrom) { $AllowFrom -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ } } else { @("LocalSubnet") }
+function Set-LanRule($name, $ports) {
+  Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+  New-NetFirewallRule -DisplayName $name -Direction Inbound -Protocol TCP -LocalPort $ports `
+    -RemoteAddress $remote -Profile Private -Action Allow | Out-Null
 }
+Set-LanRule "Nazariya Supabase (LAN)" @(54321, 54322, 54323, 54324)
+Info "Firewall: ports 54321-54324 open on Private networks, from: $($remote -join ', ')"
+if (-not $AllowFrom) { Info "Tip: re-run with -AllowFrom <dev machine IP> so only that machine can connect." }
 
 (supabase status -o env) -replace '127\.0\.0\.1', $Ip -replace 'localhost', $Ip | Set-Content -Encoding ascii .logs\db-remote.env
 
@@ -208,11 +216,8 @@ if ($WithOllama) {
   Get-Process -Name "ollama*" -ErrorAction SilentlyContinue | Stop-Process -Force
   Start-Sleep -Seconds 2
   if (Test-Path $ollamaApp) { Start-Process $ollamaApp } else { Start-Process ollama -ArgumentList "serve" -WindowStyle Hidden }
-  if (-not (Get-NetFirewallRule -DisplayName "Ollama (LAN)" -ErrorAction SilentlyContinue)) {
-    New-NetFirewallRule -DisplayName "Ollama (LAN)" -Direction Inbound -Protocol TCP -LocalPort 11434 `
-      -RemoteAddress LocalSubnet -Action Allow | Out-Null
-    Info "Firewall: opened port 11434 to the local network only (Ollama has no password)."
-  }
+  Set-LanRule "Ollama (LAN)" @(11434)
+  Info "Firewall: port 11434 open on Private networks, from: $($remote -join ', ') (Ollama has no password)."
   $up = $false
   for ($i = 0; $i -lt 30; $i++) {
     try { Invoke-RestMethod "http://127.0.0.1:11434/api/version" -TimeoutSec 2 | Out-Null; $up = $true; break } catch { Start-Sleep 1 }
