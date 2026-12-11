@@ -22,7 +22,7 @@ from ..db import as_json, execute, fetch_all, fetch_one, transaction
 from ..logging import get_logger
 from ..prompts import Prompt
 from ..settings import get_settings
-from . import transport
+from . import ollama, transport
 from .selector import escalation_candidates, estimate_tokens, select_candidates
 from .types import Candidate, Node, NoRouteError, Privacy, Route, RouteRequest, RoutingSettings
 
@@ -94,7 +94,10 @@ class LLMRouter:
             base_url = r["base_url"]
             # Local node URLs can be overridden per machine via OLLAMA_NODES (IPs differ per LAN).
             if r["kind"] == "ollama_local" and r["id"] in local_urls:
-                base_url = local_urls[r["id"]].rstrip("/") + "/v1"
+                try:
+                    base_url = ollama.normalize_base_url(local_urls[r["id"]])
+                except ollama.OllamaError:
+                    log.warning("bad_ollama_nodes_entry", node=r["id"], value=local_urls[r["id"]])
             nodes[r["id"]] = Node(**{**r, "base_url": base_url})
         routes = [Route(**{**r, "params": as_json(r["params"]) or {}}) for r in route_rows]
         quality = {(r["stage"], r["model"]): float(r["score"]) for r in quality_rows}

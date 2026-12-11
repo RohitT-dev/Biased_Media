@@ -25,3 +25,4 @@ tiles/out/
 coverage/
 .DS_Store
 supabase/.temp/
+.logs/

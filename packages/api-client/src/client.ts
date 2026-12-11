@@ -101,6 +101,15 @@ export function createApiClient(opts: ClientOptions) {
         }),
       openRouterModels: (q?: string, freeOnly = false) =>
         get<T.OpenRouterModel[]>("/v1/admin/openrouter/models", { q, free_only: freeOnly }),
+      claudeModels: () => get<T.ClaudeModel[]>("/v1/admin/anthropic/models"),
+      probeOllama: (address: string) =>
+        request<T.OllamaServerInfo>("POST", "/v1/admin/llm/ollama/probe", undefined, { address }),
+      nodeOllamaModels: (nodeId: string) =>
+        get<T.OllamaServerInfo>(`/v1/admin/llm/nodes/${encodeURIComponent(nodeId)}/ollama-models`),
+      upsertOllamaNode: (body: T.OllamaNodeUpsert) =>
+        request<T.LlmNodeStatus>("PUT", "/v1/admin/llm/nodes/ollama", undefined, body),
+      setNodeEnabled: (nodeId: string, enabled: boolean) =>
+        request<T.LlmNodeStatus>("PUT", `/v1/admin/llm/nodes/${encodeURIComponent(nodeId)}/enabled`, undefined, { enabled }),
       pipelineHealth: () => get<T.PipelineHealth>("/v1/admin/pipeline/health"),
     },
   };

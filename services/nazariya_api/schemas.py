@@ -218,6 +218,10 @@ class LlmNodeStatus(BaseModel):
     requests_today: int
     latency_p50_ms: int | None
     last_heartbeat_at: datetime | None
+    base_url: str = ""
+    effective_url: str = Field(default="", description="URL the router really uses (OLLAMA_NODES in .env wins)")
+    url_from_env: bool = False
+    notes: str | None = None
 
 
 class ModelRouteOut(BaseModel):
@@ -272,6 +276,49 @@ class OpenRouterModel(BaseModel):
     prompt_price_per_mtok: float | None
     completion_price_per_mtok: float | None
     is_free: bool
+
+
+class ClaudeModel(BaseModel):
+    id: str
+    name: str
+    context_length: int | None
+    max_output_tokens: int | None
+    prompt_price_per_mtok: float | None = Field(description="Known list price; null = enter it in the admin")
+    completion_price_per_mtok: float | None
+
+
+class OllamaNodeUpsert(BaseModel):
+    """An Ollama server on another machine in the LAN."""
+
+    id: str = Field(description="Short name, e.g. 'gpu-pc' (lowercase letters, digits, - and _)")
+    address: str = Field(description="IP or hostname, optionally with port: 192.168.1.50 or 192.168.1.50:11434")
+    privacy_ok: bool = Field(default=True, description="May receive internal/admin text (true for your own machines)")
+    enabled: bool = True
+    notes: str | None = None
+
+
+class NodeToggle(BaseModel):
+    enabled: bool
+
+
+class OllamaProbe(BaseModel):
+    address: str
+
+
+class OllamaModelInfo(BaseModel):
+    name: str
+    size_bytes: int | None
+    parameter_size: str | None
+    quantization: str | None
+    family: str | None
+    is_embedding: bool
+
+
+class OllamaServerInfo(BaseModel):
+    base_url: str
+    version: str | None
+    latency_ms: int
+    models: list[OllamaModelInfo]
 
 
 class LoaderRunOut(BaseModel):

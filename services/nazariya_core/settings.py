@@ -14,17 +14,19 @@ class Settings(BaseSettings):
 
     env: str = "local"
 
-    # Database — use the DIRECT connection string (worker needs LISTEN/NOTIFY).
-    database_url: str = "postgresql://postgres:postgres@localhost:54322/postgres"
+    # Database — local Supabase (`supabase start`) by default. Direct connection: the worker needs LISTEN/NOTIFY.
+    database_url: str = "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
 
     # Auth
-    supabase_url: str = ""
+    supabase_url: str = "http://127.0.0.1:54321"
     supabase_jwt_secret: str = ""
+    supabase_service_role_key: str = ""  # backend/CLI only (e.g. `nazariya grant-role`); never expose to browsers
 
     # LLM
     openrouter_api_key: str = ""
     gemini_api_key: str = ""
     ollama_cloud_api_key: str = ""
+    anthropic_api_key: str = ""  # Claude (paid; only used while today's spend is under LLM_PAID_CAP_USD)
     ollama_nodes: str = ""  # "gtx=http://192.168.1.50:11434,mac=http://192.168.1.60:11434"
     llm_paid_cap_usd: float = 0.0
     llm_routes_ttl_seconds: int = 30  # hot-reload interval for model_routes / settings

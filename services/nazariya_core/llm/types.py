@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 Privacy = Literal["public", "internal", "admin"]
 Mode = Literal["quality", "balanced", "save_quota", "local_only"]
-NodeKind = Literal["ollama_local", "ollama_cloud", "openrouter", "gemini", "openai_compat"]
+NodeKind = Literal["ollama_local", "ollama_cloud", "openrouter", "gemini", "openai_compat", "anthropic"]
 
 
 @dataclass(frozen=True)

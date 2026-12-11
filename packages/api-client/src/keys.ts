@@ -13,6 +13,8 @@ export const qk = {
     stories: (status: string) => ["admin", "stories", status] as const,
     llm: ["admin", "llm"] as const,
     openrouter: (q: string, freeOnly: boolean) => ["admin", "openrouter", q, freeOnly] as const,
+    claude: ["admin", "claude"] as const,
+    ollamaModels: (nodeId: string) => ["admin", "ollama-models", nodeId] as const,
     health: ["admin", "health"] as const,
   },
 };

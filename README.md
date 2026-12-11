@@ -33,8 +33,9 @@ infra/            docker-compose for the LAN box, tile build script, tiles-worke
 ### 0. Prerequisites
 
 Node 22+, pnpm 10, Python 3.12+, [uv](https://docs.astral.sh/uv/), [Supabase CLI](https://supabase.com/docs/guides/local-development),
-Docker (for local Supabase and the LAN box). Accounts/keys: Supabase (free), Mapbox token, OpenRouter key (+ the one-time
-$10 credit), Gemini API key (AI Studio), Ollama Cloud key.
+Docker (for local Supabase and the LAN box). Accounts/keys: Mapbox token, OpenRouter key (+ the one-time
+$10 credit), Gemini API key (AI Studio), Ollama Cloud key, optionally an Anthropic API key (Claude, paid). No
+Supabase cloud account is needed: the database and auth run locally.
 
 ```bash
 cp .env.example .env     # fill in keys; never commit .env
@@ -42,13 +43,18 @@ cp .env.example .env     # fill in keys; never commit .env
 
 ### 1. Database
 
+Local Supabase (config in `supabase/config.toml`). `pnpm bootstrap` does all of this and copies the URLs/keys
+into `.env`; by hand:
+
 ```bash
-supabase init            # once; creates supabase/config.toml, keeps existing migrations
-supabase start           # local Postgres with PostGIS + pgvector on :54322
-supabase db reset        # applies migrations + seed.sql
+supabase start               # Postgres (PostGIS + pgvector) :54322, API :54321, Studio :54323, Mailpit :54324
+supabase migration up --local  # apply new migrations, keeps data
+supabase db reset            # wipe + rebuild from migrations + seed.sql
+supabase status -o env       # URLs and keys (DB_URL, API_URL, ANON_KEY, JWT_SECRET, SERVICE_ROLE_KEY)
 ```
 
-For the hosted project: `supabase link --project-ref <ref>`, then `supabase db push`, and run `supabase/seed.sql` once with `psql`.
+Moving to hosted Supabase later: `supabase link --project-ref <ref>`, `supabase db push`, run `supabase/seed.sql`
+once with `psql`, and put the project's URLs/keys in `.env` (direct connection on port 5432, not the pooler).
 
 ### 2. Backend
 
@@ -61,7 +67,7 @@ uv run uvicorn nazariya_api.main:app --reload                   # API on :8000 (
 uv run procrastinate --app=nazariya_worker.app.app worker       # all queues, for local dev
 uv run nazariya feeds-check                                     # verify seeded RSS feeds
 uv run nazariya poll-now                                        # start ingesting
-uv run nazariya llm-ping                                        # check Ollama / Ollama Cloud / OpenRouter / Gemini
+uv run nazariya llm-ping                                        # check Ollama / Ollama Cloud / OpenRouter / Gemini / Claude
 ```
 
 On the Ollama machine(s): `ollama pull bge-m3 && ollama pull qwen3:4b`. Set their LAN addresses in `OLLAMA_NODES`.
@@ -153,11 +159,11 @@ pnpm gen:api             # with the API running: regenerate TS types from OpenAP
 
 ### 8. First editor account
 
-Invite yourself in Supabase → Authentication, then:
-
-```sql
-insert into user_roles (user_id, role) values ('<auth user id>', 'owner');
+```bash
+cd services && uv run nazariya grant-role you@example.org owner   # creates the auth user if needed
 ```
+
+Sign in to the admin with an email code; locally the code arrives in Mailpit (http://127.0.0.1:54324).
 
 Turn on MFA for staff accounts.
 
@@ -168,6 +174,7 @@ cd infra && docker compose --env-file ../.env up -d
 ```
 
 Runs the API, workers and Ollama; only `cloudflared` is reachable from outside (outbound tunnel, no open ports).
+The containers reach the box's local Supabase through `host.docker.internal` (run `supabase start` on the box first).
 Firewall port 11434 to the LAN only.
 
 ## How the smart router works
@@ -182,8 +189,16 @@ Every model call goes through `nazariya_core.llm.router.LLMRouter`:
    Low-confidence results escalate to the best-quality unused route.
 4. **Logged** to `llm_calls` with a `routing_reason`, and cached by content hash.
 
-In the admin under **Models & routing**: switch modes (Quality / Balanced / Save quota / Local only), pin or disable
-routes, and add any OpenRouter model with provider options. From the review screen, use **Re-run with…** or
+In the admin under **Models & routing**: switch modes (Quality / Balanced / Save quota / Local only), set the daily
+paid cap, pin or disable routes, and add any OpenRouter or Claude model.
+
+**Claude.** Nodes of kind `anthropic` use the native Messages API (`nazariya_core/llm/anthropic.py`), with JSON-schema
+structured output and a prompt-only fallback. The API returns no cost, so each Claude route stores its per-token
+prices in `params` (`price_in_per_mtok`, `price_out_per_mtok`) and the router computes the spend that counts
+against the paid cap. Seeded routes: Sonnet for `analyse` and `factcheck_judge`, Opus for `analyse` escalations.
+They stay idle until you set `ANTHROPIC_API_KEY` and raise the cap (in `.env` and the admin; the lower wins).
+Claude has no embeddings API, so `embed` stays on Ollama, and the node is not allowed internal/admin text unless you
+set `privacy_ok` on it. From the review screen, use **Re-run with…** or
 **Compare top 3 models**.
 
 ## Status
@@ -201,6 +216,8 @@ routes, and add any OpenRouter model with provider options. From the review scre
 | Google News link decoding (legacy + current format) | Done |
 | Offline service worker + Web Push alerts | Done |
 | Tile server (Cloudflare Worker + R2, versioned aliases) | Done — needs your Cloudflare login to deploy |
+| Claude (Anthropic API) as a router node + admin picker | Done (transport unit-tested) |
+| Local Supabase (CLI + Docker) as the default database/auth | Done |
 | ECI results + affidavit loader (representatives on scorecards) | Next |
 | CI deploy jobs | Next |
 

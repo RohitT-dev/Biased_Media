@@ -100,7 +100,7 @@ export function MapView({ state, lang }: { state: string; lang: Lang }) {
 
   const onClick = useCallback(
     (e: MapMouseEvent) => {
-      const f = e.features?.[0];
+      const f = e.features?.[0] as { id?: string | number; properties?: Record<string, unknown> | null } | undefined;
       const code = f?.id ?? f?.properties?.code;
       setParam({ sel: code ? String(code) : null });
     },

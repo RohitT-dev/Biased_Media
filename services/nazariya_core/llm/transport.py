@@ -1,4 +1,7 @@
-"""OpenAI-compatible HTTP transport shared by Ollama (local + cloud), OpenRouter and Gemini."""
+"""OpenAI-compatible HTTP transport shared by Ollama (local + cloud), OpenRouter and Gemini.
+
+Claude nodes (kind `anthropic`) are dispatched to `anthropic.py`, which speaks the native Messages API.
+"""
 
 from __future__ import annotations
 
@@ -84,16 +87,20 @@ async def chat(
     *,
     timeout: float = 90.0,
 ) -> ChatResult:
+    if node.kind == "anthropic":
+        from . import anthropic
+
+        return await anthropic.chat(client, node, route, api_key, messages, schema, timeout=max(timeout, 120.0))
     url = node.base_url.rstrip("/") + "/chat/completions"
     body = build_chat_body(node, route, messages, schema)
     started = time.monotonic()
-    resp = await _post(client, url, body, _headers(node, api_key), timeout)
+    resp = await post_json(client, url, body, _headers(node, api_key), timeout)
     if resp.status_code == 400 and schema is not None:
         # Some providers reject json_schema; retry once with plain JSON mode (schema is also in the prompt).
         body = build_chat_body(node, route, messages, schema, json_object_only=True)
-        resp = await _post(client, url, body, _headers(node, api_key), timeout)
+        resp = await post_json(client, url, body, _headers(node, api_key), timeout)
     latency_ms = int((time.monotonic() - started) * 1000)
-    _raise_for_status(resp)
+    raise_for_status(resp)
     data = resp.json()
     try:
         content = data["choices"][0]["message"]["content"] or ""
@@ -110,26 +117,32 @@ async def chat(
 async def embed(
     client: httpx.AsyncClient, node: Node, route: Route, api_key: str, texts: list[str], *, timeout: float = 120.0
 ) -> list[list[float]]:
+    if node.kind == "anthropic":
+        raise TransportError("Claude has no embeddings endpoint; route the embed stage to Ollama", retryable=False)
     url = node.base_url.rstrip("/") + "/embeddings"
-    resp = await _post(client, url, {"model": route.model, "input": texts}, _headers(node, api_key), timeout)
-    _raise_for_status(resp)
+    resp = await post_json(client, url, {"model": route.model, "input": texts}, _headers(node, api_key), timeout)
+    raise_for_status(resp)
     data = resp.json()
     return [item["embedding"] for item in sorted(data["data"], key=lambda d: d.get("index", 0))]
 
 
 async def ping(client: httpx.AsyncClient, node: Node, api_key: str, *, timeout: float = 5.0) -> int:
     """Health check: GET /models. Returns latency in ms or raises TransportError."""
+    if node.kind == "anthropic":
+        from . import anthropic
+
+        return await anthropic.ping(client, node, api_key, timeout=timeout)
     url = node.base_url.rstrip("/") + "/models"
     started = time.monotonic()
     try:
         resp = await client.get(url, headers=_headers(node, api_key), timeout=timeout)
     except httpx.HTTPError as e:
         raise TransportError(f"unreachable: {e}") from e
-    _raise_for_status(resp)
+    raise_for_status(resp)
     return int((time.monotonic() - started) * 1000)
 
 
-async def _post(
+async def post_json(
     client: httpx.AsyncClient, url: str, body: dict[str, Any], headers: dict[str, str], timeout: float
 ) -> httpx.Response:
     try:
@@ -140,7 +153,7 @@ async def _post(
         raise TransportError(f"transport: {e}", retryable=True) from e
 
 
-def _raise_for_status(resp: httpx.Response) -> None:
+def raise_for_status(resp: httpx.Response) -> None:
     if resp.status_code < 400:
         return
     snippet = resp.text[:300]

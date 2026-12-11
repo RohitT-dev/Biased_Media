@@ -12,7 +12,8 @@ from collections.abc import Iterable, Mapping
 from .types import Candidate, Mode, Node, NoRouteError, Route, RouteRequest, RoutingSettings
 
 DEFAULT_QUALITY = 0.5
-_DEFAULT_LATENCY_MS = {"ollama_local": 4000, "ollama_cloud": 2500, "openrouter": 3000, "gemini": 2000, "openai_compat": 3000}
+_DEFAULT_LATENCY_MS = {"ollama_local": 4000, "ollama_cloud": 2500, "openrouter": 3000, "gemini": 2000, "openai_compat": 3000,
+                       "anthropic": 4000}
 
 _MODE_MULTIPLIERS: dict[Mode, dict[str, float]] = {
     "quality":    {"quality": 2.0, "latency": 0.3, "quota": 0.3, "local_bonus": 0.0},

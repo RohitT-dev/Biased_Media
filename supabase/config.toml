@@ -1,0 +1,33 @@
+# Local Supabase (Supabase CLI + Docker). `supabase start` boots Postgres (PostGIS + pgvector), Auth, the REST
+# gateway, Studio and a local mail catcher; on a fresh database it applies migrations/ and then seed.sql.
+# Keys left out here use the CLI defaults. Docs: supabase.com/docs/guides/local-development/cli/config
+
+project_id = "nazariya"
+
+[api]
+port = 54321               # SUPABASE_URL / NEXT_PUBLIC_SUPABASE_URL = http://127.0.0.1:54321
+
+[db]
+port = 54322               # DATABASE_URL = postgresql://postgres:postgres@127.0.0.1:54322/postgres
+major_version = 15
+
+[db.seed]
+enabled = true
+sql_paths = ["./seed.sql"]
+
+[studio]
+port = 54323               # http://127.0.0.1:54323 — tables, SQL editor, Authentication → users
+
+[auth]
+site_url = "http://localhost:3001"   # the admin app is the only thing that signs in
+additional_redirect_urls = ["http://localhost:3001", "http://127.0.0.1:3001"]
+jwt_expiry = 3600
+
+[auth.email]
+# The admin logs in with a 6-digit email code. Locally nothing is really sent: open the mail catcher
+# (Mailpit) at http://127.0.0.1:54324 to read the code.
+enable_signup = true
+enable_confirmations = false
+otp_length = 6
+otp_expiry = 600
+max_frequency = "5s"

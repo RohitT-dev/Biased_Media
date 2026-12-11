@@ -3,6 +3,7 @@
   nazariya feeds-check            fetch + parse every feed once, mark verified/failed
   nazariya poll-now               enqueue all active feeds immediately
   nazariya llm-ping               heartbeat all LLM nodes and print status
+  nazariya grant-role EMAIL ROLE  give an account an editorial role (creates the auth user if needed)
   nazariya geo-load FILE ...      load district / AC / PC boundaries from GeoJSON (DataMeet, LGD)
   nazariya geo-export ...         export simplified boundaries for tippecanoe (tiles)
   nazariya geo-alias NAME --district D   teach the matcher another spelling of a district
@@ -77,7 +78,7 @@ def poll_now() -> None:
 
 @app.command("llm-ping")
 def llm_ping() -> None:
-    """Heartbeat every LLM node (local Ollama, Ollama Cloud, OpenRouter, Gemini)."""
+    """Heartbeat every LLM node (local Ollama, Ollama Cloud, OpenRouter, Gemini, Claude)."""
     from nazariya_core.llm.router import LLMRouter
 
     async def run() -> None:
@@ -85,6 +86,60 @@ def llm_ping() -> None:
         for node, status in (await r.heartbeat()).items():
             typer.echo(f"{node:14} {status}")
         await r.aclose()
+
+    asyncio.run(run())
+
+
+@app.command("grant-role")
+def grant_role(
+    email: str,
+    role: str = typer.Argument("owner", help="reviewer | editor | data_admin | owner"),
+) -> None:
+    """Give an account an editorial role. Creates the Supabase Auth user first if it doesn't exist.
+
+    Needs SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY (`pnpm bootstrap` fills both from the local Supabase).
+    The admin then signs in with an email code; locally the code shows up in Mailpit (http://127.0.0.1:54324).
+    """
+    import httpx
+
+    from nazariya_core.db import fetch_one
+    from nazariya_core.settings import get_settings
+
+    if role not in ("reviewer", "editor", "data_admin", "owner"):
+        raise typer.BadParameter("role must be reviewer, editor, data_admin or owner")
+    s = get_settings()
+    email = email.strip().lower()
+
+    async def run() -> None:
+        async with transaction() as conn:
+            row = await fetch_one(
+                conn, "select id::text as id from auth.users where lower(email) = :e", {"e": email}
+            )
+        if row:
+            user_id = row["id"]
+        else:
+            if not (s.supabase_url and s.supabase_service_role_key):
+                raise typer.BadParameter("set SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY (pnpm bootstrap)")
+            key = s.supabase_service_role_key
+            async with httpx.AsyncClient(timeout=20) as client:
+                resp = await client.post(
+                    s.supabase_url.rstrip("/") + "/auth/v1/admin/users",
+                    headers={"apikey": key, "Authorization": f"Bearer {key}"},
+                    json={"email": email, "email_confirm": True},
+                )
+            if resp.status_code >= 400:
+                detail = f"HTTP {resp.status_code} {resp.text[:200]}"
+                raise typer.BadParameter(f"could not create the auth user: {detail}")
+            user_id = resp.json()["id"]
+            typer.echo(f"created auth user {email}")
+        async with transaction() as conn:
+            await execute(
+                conn,
+                """insert into user_roles (user_id, role) values (cast(:u as uuid), cast(:r as app_role))
+                   on conflict (user_id) do update set role = excluded.role""",
+                {"u": user_id, "r": role},
+            )
+        typer.echo(f"{email} → {role} ({user_id})")
 
     asyncio.run(run())
 

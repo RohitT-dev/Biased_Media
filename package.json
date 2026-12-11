@@ -7,6 +7,13 @@
     "node": ">=22"
   },
   "scripts": {
+    "bootstrap": "bash scripts/setup.sh",
+    "dev:all": "bash scripts/dev.sh",
+    "db:start": "supabase start",
+    "db:stop": "supabase stop",
+    "db:status": "supabase status",
+    "db:migrate": "supabase migration up --local",
+    "db:reset": "supabase db reset",
     "dev": "turbo run dev",
     "build": "turbo run build",
     "lint": "turbo run lint",

@@ -1,6 +1,8 @@
 # Runs on the LAN box (GTX 1050, 32 GB RAM).
 # Usage:  cd infra && docker compose --env-file ../.env up -d
-# Everything talks to Supabase Postgres; only cloudflared is reachable from outside (outbound tunnel).
+# Everything talks to Supabase; only cloudflared is reachable from outside (outbound tunnel).
+# Local Supabase (`supabase start`) runs on the host, so containers reach it via host.docker.internal —
+# 127.0.0.1 inside a container is the container itself. Override with DOCKER_DATABASE_URL / DOCKER_SUPABASE_URL.
 
 name: nazariya
 
@@ -9,6 +11,11 @@ x-backend: &backend
     context: ../services
     dockerfile: Dockerfile
   env_file: ../.env
+  environment:
+    DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql://postgres:postgres@host.docker.internal:54322/postgres}
+    SUPABASE_URL: ${DOCKER_SUPABASE_URL:-http://host.docker.internal:54321}
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
   restart: unless-stopped
   depends_on:
     - ollama

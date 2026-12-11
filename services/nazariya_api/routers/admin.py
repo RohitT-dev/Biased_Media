@@ -11,6 +11,9 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from nazariya_core.db import as_json, execute, fetch_all, fetch_one, transaction
+from nazariya_core.llm import anthropic as claude
+from nazariya_core.llm import ollama
+from nazariya_core.settings import get_settings
 
 from ..deps import Staff, current_staff, db, require
 from ..errors import ApiError
@@ -18,9 +21,15 @@ from ..revalidate import revalidate_paths
 from ..schemas import (
     ClaimDecision,
     ClaimUpdate,
+    ClaudeModel,
+    LlmNodeStatus,
     LlmStatus,
     ModeUpdate,
     ModelRouteOut,
+    NodeToggle,
+    OllamaNodeUpsert,
+    OllamaProbe,
+    OllamaServerInfo,
     OpenRouterModel,
     PipelineHealth,
     PublishStory,
@@ -302,8 +311,13 @@ async def llm_status(_: Staff = Depends(require("reviewer")), conn: AsyncConnect
         conn,
         """select id, kind::text as kind, healthy, enabled, privacy_ok, daily_request_quota,
                   case when quota_day = current_date then requests_today else 0 end as requests_today,
-                  latency_p50_ms, last_heartbeat_at from llm_nodes order by id""",
+                  latency_p50_ms, last_heartbeat_at, base_url, notes from llm_nodes order by id""",
     )
+    env_urls = get_settings().ollama_node_urls()
+    for n in nodes:
+        from_env = n["kind"] == "ollama_local" and n["id"] in env_urls
+        n["url_from_env"] = from_env
+        n["effective_url"] = ollama.normalize_base_url(env_urls[n["id"]]) if from_env else n["base_url"]
     routes = await fetch_all(
         conn,
         """select r.id::text as id, r.stage, r.node_id, r.model, r.priority, r.params, r.is_paid, r.context_window,
@@ -332,6 +346,93 @@ async def set_mode(body: ModeUpdate, staff: Staff = Depends(require("data_admin"
             {"m": body.mode, "cap": body.paid_cap_usd},
         )
     return {"mode": body.mode}
+
+
+# ------------------------------------------------------------------ Ollama on other machines
+
+
+def _ollama_url(address: str) -> str:
+    try:
+        return ollama.normalize_base_url(address)
+    except ollama.OllamaError as e:
+        raise ApiError(422, "bad_address", str(e)) from e
+
+
+@router.post("/llm/ollama/probe", response_model=OllamaServerInfo)
+async def probe_ollama(body: OllamaProbe, _: Staff = Depends(require("data_admin"))) -> dict[str, Any]:
+    """Test an address before saving it: lists the models installed on that Ollama server."""
+    async with httpx.AsyncClient() as client:
+        try:
+            return await ollama.list_models(client, _ollama_url(body.address))
+        except ollama.OllamaError as e:
+            raise ApiError(502, "ollama_unreachable", str(e)) from e
+
+
+@router.get("/llm/nodes/{node_id}/ollama-models", response_model=OllamaServerInfo)
+async def node_ollama_models(
+    node_id: str, _: Staff = Depends(require("reviewer")), conn: AsyncConnection = Depends(db)
+) -> dict[str, Any]:
+    """Models installed on a saved Ollama node (at the URL the router really uses)."""
+    node = await fetch_one(conn, "select kind::text as kind, base_url from llm_nodes where id = :id", {"id": node_id})
+    if not node:
+        raise ApiError(404, "not_found", "node not found")
+    if node["kind"] != "ollama_local":
+        raise ApiError(409, "not_ollama", "Only local/LAN Ollama nodes can list installed models")
+    url = get_settings().ollama_node_urls().get(node_id) or node["base_url"]
+    async with httpx.AsyncClient() as client:
+        try:
+            return await ollama.list_models(client, _ollama_url(url))
+        except ollama.OllamaError as e:
+            raise ApiError(502, "ollama_unreachable", str(e)) from e
+
+
+@router.put("/llm/nodes/ollama", response_model=LlmNodeStatus)
+async def upsert_ollama_node(body: OllamaNodeUpsert, staff: Staff = Depends(require("data_admin"))) -> dict[str, Any]:
+    """Add or update an Ollama server on another PC. The router picks it up within ~30 s."""
+    node_id = body.id.strip().lower()
+    if not ollama.NODE_ID_RE.match(node_id):
+        raise ApiError(422, "bad_id", "Name: lowercase letters, digits, - and _ (max 32), e.g. gpu-pc")
+    url = _ollama_url(body.address)
+    async with transaction(staff.user_id) as conn:
+        existing = await fetch_one(conn, "select kind::text as kind from llm_nodes where id = :id", {"id": node_id})
+        if existing and existing["kind"] != "ollama_local":
+            raise ApiError(409, "name_taken", f"'{node_id}' is a {existing['kind']} node; pick another name")
+        await execute(
+            conn,
+            """insert into llm_nodes (id, kind, base_url, api_key_env, privacy_ok, enabled, notes, healthy)
+               values (:id, 'ollama_local', :url, null, :privacy, :enabled, :notes, true)
+               on conflict (id) do update set base_url = excluded.base_url, privacy_ok = excluded.privacy_ok,
+                 enabled = excluded.enabled, notes = coalesce(excluded.notes, llm_nodes.notes), healthy = true""",
+            {"id": node_id, "url": url, "privacy": body.privacy_ok, "enabled": body.enabled, "notes": body.notes},
+        )
+    return await _node_status(node_id)
+
+
+@router.put("/llm/nodes/{node_id}/enabled", response_model=LlmNodeStatus)
+async def toggle_node(node_id: str, body: NodeToggle, staff: Staff = Depends(require("data_admin"))) -> dict[str, Any]:
+    async with transaction(staff.user_id) as conn:
+        row = await fetch_one(
+            conn, "update llm_nodes set enabled = :e where id = :id returning id", {"e": body.enabled, "id": node_id}
+        )
+    if not row:
+        raise ApiError(404, "not_found", "node not found")
+    return await _node_status(node_id)
+
+
+async def _node_status(node_id: str) -> dict[str, Any]:
+    async with transaction() as conn:
+        n = await fetch_one(
+            conn,
+            """select id, kind::text as kind, healthy, enabled, privacy_ok, daily_request_quota,
+                      case when quota_day = current_date then requests_today else 0 end as requests_today,
+                      latency_p50_ms, last_heartbeat_at, base_url, notes from llm_nodes where id = :id""",
+            {"id": node_id},
+        )
+    assert n is not None
+    env_url = get_settings().ollama_node_urls().get(node_id) if n["kind"] == "ollama_local" else None
+    n["url_from_env"] = bool(env_url)
+    n["effective_url"] = ollama.normalize_base_url(env_url) if env_url else n["base_url"]
+    return n
 
 
 @router.post("/model-routes", response_model=ModelRouteOut)
@@ -426,6 +527,30 @@ async def openrouter_models(
         ql = q.lower()
         models = [m for m in models if ql in m["id"].lower() or ql in m["name"].lower()]
     return models
+
+
+_CLAUDE_CACHE: dict[str, Any] = {"at": 0.0, "models": []}
+
+
+@router.get("/anthropic/models", response_model=list[ClaudeModel])
+async def anthropic_models(
+    _: Staff = Depends(require("reviewer")), conn: AsyncConnection = Depends(db)
+) -> list[dict[str, Any]]:
+    """Claude models available to ANTHROPIC_API_KEY, for the admin picker (cached 1 h)."""
+    if time.time() - _CLAUDE_CACHE["at"] > 3600:
+        node = await fetch_one(conn, "select base_url, api_key_env from llm_nodes where id = 'anthropic'")
+        if not node:
+            raise ApiError(409, "no_claude_node", "The 'anthropic' LLM node is missing: run the migrations")
+        key = get_settings().api_key_for(node["api_key_env"])
+        if not key:
+            raise ApiError(409, "no_claude_key", f"Set {node['api_key_env']} in .env and restart the API")
+        async with httpx.AsyncClient() as client:
+            try:
+                models = await claude.list_models(client, node["base_url"], key)
+            except claude.TransportError as e:
+                raise ApiError(502, "claude_unreachable", str(e)) from e
+        _CLAUDE_CACHE.update(at=time.time(), models=models)
+    return list(_CLAUDE_CACHE["models"])
 
 
 # ------------------------------------------------------------------ pipeline health

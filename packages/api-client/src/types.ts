@@ -271,6 +271,37 @@ export interface LlmNodeStatus {
   requests_today: number;
   latency_p50_ms: number | null;
   last_heartbeat_at: string | null;
+  base_url: string;
+  /** URL the router really uses (OLLAMA_NODES in .env overrides the saved one). */
+  effective_url: string;
+  url_from_env: boolean;
+  notes: string | null;
+}
+
+/** An Ollama server on another machine in the LAN. */
+export interface OllamaNodeUpsert {
+  id: string;
+  /** IP or hostname, optionally with port: 192.168.1.50 or 192.168.1.50:11434 */
+  address: string;
+  privacy_ok: boolean;
+  enabled: boolean;
+  notes?: string | null;
+}
+
+export interface OllamaModelInfo {
+  name: string;
+  size_bytes: number | null;
+  parameter_size: string | null;
+  quantization: string | null;
+  family: string | null;
+  is_embedding: boolean;
+}
+
+export interface OllamaServerInfo {
+  base_url: string;
+  version: string | null;
+  latency_ms: number;
+  models: OllamaModelInfo[];
 }
 
 export interface ModelRoute {
@@ -304,6 +335,16 @@ export interface OpenRouterModel {
   prompt_price_per_mtok: number | null;
   completion_price_per_mtok: number | null;
   is_free: boolean;
+}
+
+export interface ClaudeModel {
+  id: string;
+  name: string;
+  context_length: number | null;
+  max_output_tokens: number | null;
+  /** Known list price (USD per 1M tokens); null = unknown, enter it in the admin. */
+  prompt_price_per_mtok: number | null;
+  completion_price_per_mtok: number | null;
 }
 
 export interface LoaderRun {
