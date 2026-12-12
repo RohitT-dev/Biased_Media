@@ -630,7 +630,13 @@ $$;
 do $$
 declare t text;
 begin
-  for t in select tablename from pg_tables where schemaname = 'public' loop
+  -- Skip tables that belong to an extension (PostGIS's spatial_ref_sys): the migration role doesn't own them.
+  for t in
+    select c.relname from pg_class c
+    where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')
+      and not exists (select 1 from pg_depend d
+                      where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
+  loop
     execute format('alter table %I enable row level security', t);
   end loop;
 end $$;
